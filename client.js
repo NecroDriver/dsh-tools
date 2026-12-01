@@ -1183,6 +1183,9 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // TEMP diagnostic sink for the ↑/↓ history navigation (bound in apply()).
+    let historyDiag = () => {};
+
     // Terminal-style input history: with the caret in the composer, ArrowUp
     // loads the previous message you sent, ArrowDown walks back toward the
     // newest; cycling past the newest restores the draft you were typing.
@@ -1190,6 +1193,7 @@ window.__ModuleLoader__.load({
     // keeps it always in sync with what the session actually shows.
     function registerHistoryNavigation() {
       if (typeof document === 'undefined' || typeof window === 'undefined') return () => {};
+      let diagLeft = 4;
 
       const editorFor = (node) => {
         const card = node?.closest?.('[data-composer-card]');
@@ -1298,6 +1302,28 @@ window.__ModuleLoader__.load({
       };
 
       const onKeyDown = (event) => {
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+        if (diagLeft > 0) {
+          // TEMP diagnostic: one line per (first few) arrow presses.
+          diagLeft -= 1;
+          const card = event.target?.closest?.('[data-composer-card]') ?? null;
+          const kinds = {};
+          for (const row of document.querySelectorAll('[data-chat-flow-kind]')) {
+            const kind = row.getAttribute('data-chat-flow-kind') ?? '?';
+            kinds[kind] = (kinds[kind] ?? 0) + 1;
+          }
+          historyDiag('history-key', {
+            key: event.key,
+            flag: !!featureFlags.history,
+            hasCard: card !== null,
+            hasEditor: card !== null ? card.querySelector('[contenteditable="true"]') !== null : false,
+            composing: !!event.isComposing,
+            mod: !!(event.altKey || event.ctrlKey || event.metaKey),
+            defaultPrevented: !!event.defaultPrevented,
+            kinds,
+            histLen: readHistory().length,
+          });
+        }
         if (!featureFlags.history) return;
         const editor = editorFor(event.target);
         if (editor === null) return;
@@ -1371,14 +1397,39 @@ window.__ModuleLoader__.load({
         }
       };
 
-      document.addEventListener('keydown', onKeyDown, true);
-      document.addEventListener('beforeinput', onBeforeInput, true);
-      return () => {
+      // Exactly one live instance per window. HMR can re-apply this module
+      // without running the previous instance's cleanup (a graph sync after a
+      // reinstall, or a double refresh), and two live listeners fight over the
+      // same keypress: each loadInto fires beforeinput, which resets the other
+      // instance's `recalled` pointer, so ↑/↓ get stuck on the newest entry.
+      // The newest instance retires the previous one through this window slot.
+      const PREVIOUS = '__dshToolsHistoryNav';
+      let disposed = false;
+      const dispose = () => {
+        if (disposed) return;
+        disposed = true;
         document.removeEventListener('keydown', onKeyDown, true);
         document.removeEventListener('beforeinput', onBeforeInput, true);
+        try {
+          if (typeof window.__dshToolsHistoryNavs === 'number') window.__dshToolsHistoryNavs -= 1;
+          if (window[PREVIOUS] === dispose) delete window[PREVIOUS];
+        } catch { /* ignore */ }
+        historyDiag('history-nav-detach', { n: window.__dshToolsHistoryNavs ?? -1 });
         recalled = null;
         hintIndex = null;
       };
+      try {
+        if (typeof window[PREVIOUS] === 'function') window[PREVIOUS]();
+      } catch { /* ignore */ }
+
+      document.addEventListener('keydown', onKeyDown, true);
+      document.addEventListener('beforeinput', onBeforeInput, true);
+      try {
+        window.__dshToolsHistoryNavs = (window.__dshToolsHistoryNavs ?? 0) + 1;
+        window[PREVIOUS] = dispose;
+      } catch { /* ignore */ }
+      historyDiag('history-nav-attach', { n: window.__dshToolsHistoryNavs ?? -1 });
+      return dispose;
     }
 
 
@@ -1427,6 +1478,8 @@ window.__ModuleLoader__.load({
           } catch { /* ignore */ }
         };
         beacon('client-apply');
+        // TEMP: route the ↑/↓ history diagnostics through the same sink.
+        historyDiag = beacon;
         // Bind the usage RPC EARLY and never unbind: HMR swaps dispose the old
         // apply AFTER the new one registers, so a cleanup-time `usageCall = null`
         // races the new registration and leaves the store silently erroring
@@ -1971,10 +2024,22 @@ window.__ModuleLoader__.load({
             try { unregisterSlot = attemptRegistration(1); } catch (error) {
               beacon('autoSuggest-register-fail', { message: String(error?.message ?? error).slice(0, 160) });
             }
+            // One Tab listener per window: a re-apply without cleanup (HMR
+            // graph sync, double refresh) must not stack accept handlers.
+            const PREVIOUS_KEY = '__dshToolsGhostKeyDispose';
+            try { if (typeof window[PREVIOUS_KEY] === 'function') window[PREVIOUS_KEY](); } catch { /* ignore */ }
+            let keyDisposed = false;
+            const disposeKey = () => {
+              if (keyDisposed) return;
+              keyDisposed = true;
+              document.removeEventListener('keydown', onKeyDown, true);
+              try { if (window[PREVIOUS_KEY] === disposeKey) delete window[PREVIOUS_KEY]; } catch { /* ignore */ }
+            };
             document.addEventListener('keydown', onKeyDown, true);
+            try { window[PREVIOUS_KEY] = disposeKey; } catch { /* ignore */ }
             return () => {
               if (unregisterSlot) { try { unregisterSlot(); } catch { /* already gone */ } }
-              document.removeEventListener('keydown', onKeyDown, true);
+              disposeKey();
               live.suggestion = null;
             };
           });
@@ -4064,6 +4129,7 @@ window.__ModuleLoader__.load({
         }
 
         return () => {
+          beacon('client-cleanup', { disposers: disposers.length });
           runtime.applyFlags = null;
           unmountButton();
           for (const dispose of disposers.splice(0)) {

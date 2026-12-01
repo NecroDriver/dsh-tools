@@ -856,9 +856,31 @@ const runEffects = async () => {
     ghostSetup.setup();
   }
 
+  // 8b) HMR re-apply WITHOUT the previous cleanup (graph sync after a
+  // reinstall, double refresh — the v0.9.0 "↑/↓ stuck" bug): two live history
+  // listeners reset each other's recalled pointer through beforeinput, so
+  // document-level listeners must stay single per window.
+  {
+    const keydownBefore = (documentListeners.keydown ?? []).length;
+    const beforeInputBefore = (documentListeners.beforeinput ?? []).length;
+    const mod2 = captured[0].factory((name) => {
+      if (name === 'react') return react;
+      throw new Error(`unexpected require: ${name}`);
+    });
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try { mod2.apply({ ...ctx, slots: { ...ctx.slots } }); } finally { console.warn = originalWarn; }
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    check('re-apply without cleanup keeps one ↑/↓ history listener', (documentListeners.beforeinput ?? []).length === beforeInputBefore);
+    check('re-apply without cleanup keeps one document keydown listener set', (documentListeners.keydown ?? []).length === keydownBefore);
+    check('window slot holds the newest history instance', typeof sandbox.window.__dshToolsHistoryNav === 'function');
+    check('window slot holds the newest Tab instance', typeof sandbox.window.__dshToolsGhostKeyDispose === 'function');
+  }
+
   // 9) dispose unregisters the type
   dispose();
   check('type disposed on unload', fakeTabs.disposed[0]?.gone === true);
+  check('late cleanup of the old instance leaves the newer history instance alive', typeof sandbox.window.__dshToolsHistoryNav === 'function');
 
   console.log(process.exitCode === 1 ? 'CLIENT RENDER TEST FAILED' : 'CLIENT RENDER TEST PASS');
 })().catch((error) => { console.error('FAIL exception:', error); process.exit(1); });

@@ -25,7 +25,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 
 With HMR enabled the new version goes live without restarting the app; press F5
 once so the page loads the new client code. Every release is tagged
-(`v0.9.0`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.9.1`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -262,6 +262,16 @@ model), and subagent sessions are skipped. Switch it off in Tools settings with
   capture-phase `keydown` listener on `document`, accepted through the slot's
   `inputActions.setDraft` (fallback: select-all + `insertText`); a non-empty
   `useInput` draft dismisses the current suggestion until the next turn ends.
+- One listener per window (v0.9.1): the app's HMR can re-apply a bundle's
+  client module without running the previous cleanup (a profile-graph sync
+  after a reinstall, a double refresh). Two live ↑/↓ history listeners then
+  fight over the same keypress — each `insertText` fires `beforeinput`, which
+  resets the *other* instance's `recalled` pointer, so ↑/↓ get stuck on the
+  newest entry. `registerHistoryNavigation()` and the ghost's Tab handler
+  therefore publish their disposer on `window` (`__dshToolsHistoryNav`,
+  `__dshToolsGhostKeyDispose`); a newer instance retires the previous one
+  through that slot and its own disposer is idempotent, so a late cleanup of
+  an old instance never removes the newer listener.
 
 ## Verify / debug
 
