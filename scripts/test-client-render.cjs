@@ -818,6 +818,44 @@ const runEffects = async () => {
   }));
   check('Tab is untouched without a suggestion', prevented === 1 && setDraftCalls.length === 1);
 
+  // 8a2) ↑/↓ history recall writes through the composer bridge (official
+  // setDraft) once the ghost component published InputActions; no selectAll +
+  // insertText (whose stale Lexical selection could append instead of replace).
+  {
+    const histEditor = fakeElement('div');
+    Object.defineProperty(histEditor, 'innerText', { value: '', writable: true, configurable: true });
+    const histCard = fakeElement('div');
+    histCard.querySelector = (sel) => (String(sel).includes('contenteditable') ? histEditor : null);
+    histEditor.closest = (sel) => (sel === '[data-composer-card]' ? histCard : null);
+    const rows = [
+      { innerText: '删掉流程，停掉服务', querySelector: () => null, getAttribute: () => 'user' },
+      { innerText: 'bugFix AICXV3-527', querySelector: () => null, getAttribute: () => 'user' },
+    ];
+    sandbox.document.querySelectorAll = () => rows;
+    const press = (key) => {
+      let preventedCount = 0;
+      (documentListeners.keydown ?? []).forEach((fn) => fn({
+        key, target: histEditor, preventDefault() { preventedCount += 1; }, stopPropagation() {},
+        ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, defaultPrevented: false,
+      }));
+      return preventedCount;
+    };
+    const draftsBefore = setDraftCalls.length;
+    execCommands.length = 0;
+    const up1 = press('ArrowUp');
+    check('↑ recalls the newest sent message through setDraft',
+      up1 === 1 && setDraftCalls.length === draftsBefore + 1 && setDraftCalls.at(-1) === 'bugFix AICXV3-527');
+    check('↑ recall uses no execCommand write', execCommands.every((c) => c[0] !== 'insertText'));
+    histEditor.innerText = 'bugFix AICXV3-527';            // what setDraft rendered
+    const up2 = press('ArrowUp');
+    check('↑ again walks to the previous message (no duplication)',
+      up2 === 1 && setDraftCalls.length === draftsBefore + 2 && setDraftCalls.at(-1) === '删掉流程，停掉服务');
+    histEditor.innerText = '删掉流程，停掉服务';
+    const down1 = press('ArrowDown');
+    check('↓ walks back to the newer message', down1 === 1 && setDraftCalls.at(-1) === 'bugFix AICXV3-527');
+    delete sandbox.document.querySelectorAll;
+  }
+
   // 8b) Slot re-declaration race (cold page load): the renderer re-runs the inject
   // effect body while the previous entry's disposal is still pending, so the
   // second ctx.slots.register() throws "already has an entry with id". The body

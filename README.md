@@ -25,7 +25,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 
 With HMR enabled the new version goes live without restarting the app; press F5
 once so the page loads the new client code. Every release is tagged
-(`v0.9.1`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.9.2`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -272,6 +272,16 @@ model), and subagent sessions are skipped. Switch it off in Tools settings with
   `__dshToolsGhostKeyDispose`); a newer instance retires the previous one
   through that slot and its own disposer is idempotent, so a late cleanup of
   an old instance never removes the newer listener.
+- Draft writes go through the composer API (v0.9.2): ↑/↓ recall and the
+  Generate/Optimize buttons replace the draft with `inputActions.setDraft(text)`
+  (the `InputActions` object the auto-suggest ghost receives from the
+  `conversation.input.overlay` slot, published on a module-level bridge). That
+  is a discrete Lexical update — the text and the editor selection stay in
+  sync and the caret lands at the end. The previous `selectAll` +
+  `execCommand('insertText')` write went through Lexical's `beforeinput`
+  handling with a stale editor selection, which could *append* the recalled
+  text to the previous one (duplicated text) and left ↑/↓ stuck;
+  `execCommand` is now only the fallback when no composer slot is mounted.
 
 ## Verify / debug
 

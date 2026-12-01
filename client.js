@@ -349,6 +349,27 @@ window.__ModuleLoader__.load({
     const modelOverride = { provider: '', model: '' };
     // apply() installs a hook so flag changes can (un)mount the caption menu.
     const runtime = { applyFlags: null };
+    // Bridge to the mounted composer's official InputActions (setDraft…),
+    // published by the auto-suggest ghost component through its slot props.
+    // Writing the draft through it goes straight into the Lexical state
+    // (discrete update, no native editing event), which keeps the text and
+    // the editor selection consistent; execCommand-based writes stay as the
+    // fallback for when no composer slot is mounted yet.
+    const composerBridge = { inputActions: null };
+    // Replace the whole composer draft through the bridge when available.
+    function setComposerDraft(editor, text) {
+      const actions = composerBridge.inputActions;
+      if (actions && typeof actions.setDraft === 'function') {
+        try {
+          actions.setDraft(text);
+          if (editor) editor.focus();
+          return true;
+        } catch (error) {
+          console.warn('[dsh-tools] setDraft failed, falling back to execCommand:', error);
+        }
+      }
+      return false;
+    }
     // Set by registerScUi: re-evaluates the sidebarRightTabs type registration
     // against featureFlags.sc when settings change.
     let scFlagsHook = null;
@@ -1125,12 +1146,15 @@ window.__ModuleLoader__.load({
       return '';
     }
 
-    // The composer is a Lexical contenteditable inside [data-composer-card];
-    // select-all + insertText goes through beforeinput, which Lexical applies.
+    // The composer is a Lexical contenteditable inside [data-composer-card].
+    // Preferred path: the official InputActions.setDraft (see composerBridge);
+    // fallback: focus + select-all + insertText, which Lexical applies through
+    // beforeinput.
     function insertDraftIntoComposer(startNode, draft) {
       const card = startNode?.closest?.('[data-composer-card]') ?? null;
       const editor = card?.querySelector('[contenteditable="true"]') ?? null;
       if (editor === null) return false;
+      if (setComposerDraft(editor, draft)) return true;
       editor.focus();
       document.execCommand('selectAll', false, null);
       const inserted = document.execCommand('insertText', false, draft);
@@ -1284,10 +1308,20 @@ window.__ModuleLoader__.load({
       const loadInto = (editor, text) => {
         loading = true;
         try {
-          editor.focus();
-          document.execCommand('selectAll', false, null);
-          document.execCommand('insertText', false, text);
-          editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+          // Official path first (Lexical state write, caret at the end). The
+          // execCommand fallback is kept for a composer without slot props;
+          // its selectAll + insertText relies on Lexical's beforeinput and a
+          // stale editor selection can append instead of replacing, so no
+          // synthetic input event is dispatched on top of it any more.
+          if (!setComposerDraft(editor, text)) {
+            editor.focus();
+            document.execCommand('selectAll', false, null);
+            const inserted = document.execCommand('insertText', false, text);
+            if (inserted !== true && editor.innerText.trim() !== text.trim()) {
+              editor.textContent = text;
+              editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+            }
+          }
         } finally {
           loading = false;
         }
@@ -1900,7 +1934,16 @@ window.__ModuleLoader__.load({
             React.useEffect(() => {
               live.suggestion = show ? active : null;
               live.inputActions = inputActions ?? live.inputActions;
+              // Publish the composer's official actions for history recall /
+              // Generate / Optimize (whole-draft writes).
+              if (inputActions) composerBridge.inputActions = inputActions;
             }, [show, active, inputActions]);
+            React.useEffect(() => {
+              const published = inputActions ?? null;
+              return () => {
+                if (published && composerBridge.inputActions === published) composerBridge.inputActions = null;
+              };
+            }, [inputActions]);
 
             // Align the ghost with the editor's first text line (the phrase
             // bar or attachments may push the editor down inside the card).
