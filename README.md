@@ -1,9 +1,31 @@
 # dsh-tools
 
-Desktop utilities for [DeepSeek Harness](https://dsh.ai) — eight tools:
+Desktop utilities for [DeepSeek Harness](https://dsh.ai) — nine tools:
 **Reload plugins & Restart DSH**, **生成 / Generate**, **优化 / Optimize**,
 **↑/↓ input history**, **资源控制 / Source Control**, **常用语 / Quick phrases**,
-**今日 Token 用量 / Today's token usage**, and a **Tools settings** panel.
+**今日 Token 用量 / Today's token usage**, **意向回复 / Auto suggested reply**
+(grey ghost text after each AI turn, Tab accepts), and a **Tools settings** panel.
+
+## Install / Update
+
+The bundle is installed straight from GitHub (no build step — the plugin is
+plain ES modules, so no `prepare` script or build-script allowance is needed):
+
+```text
+plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
+```
+
+The Plugins page then lists **dsh-tools** with the source
+`github:NecroDriver/dsh-tools#main`. To pick up a new release, re-install it:
+
+```text
+plugin_manager remove_bundle   target=dsh-tools
+plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
+```
+
+With HMR enabled the new version goes live without restarting the app; press F5
+once so the page loads the new client code. Every release is tagged
+(`v0.9.0`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -152,10 +174,11 @@ is collapsed to the icon rail the chip shrinks to a 32×32 icon button.
 ### 8. Tools settings (Settings → Tools)
 
 A **工具设置** section in the app settings: one switch per feature (More menu,
-Generate, Optimize, Input history, Source Control, Quick phrases, Today's
-token usage, **Open the right sidebar on new sessions**), a custom model
-override (provider + model picked from the live `models.list` catalog — used by
-Generate/Optimize/commit-message instead of the session default), the
+Generate, Optimize, Auto suggested reply, Input history, Source Control, Quick
+phrases, Today's token usage, **Open the right sidebar on new sessions**), a
+custom model override (provider + model picked from the live `models.list`
+catalog — used by Generate/Optimize/auto suggested reply/commit-message instead
+of the session default), the
 quick-phrases editor (up to five entries), and the Source Control scan-roots
 editor (add via the native directory picker, remove individually).
 
@@ -165,6 +188,28 @@ new session collapsed). An existing session that DSH restores at startup keeps
 its saved state (a blank session restored at startup counts as new and opens),
 revisiting a session you collapsed never re-expands it, and subagent sessions
 are left alone; keyboard focus stays in the composer.
+
+### 9. Auto suggested reply (composer, grey ghost text — Tab accepts)
+
+After **every completed AI turn** the composer shows a short **意向回复 / suggested
+reply** — 1–3 sentences the model drafts as what you would plausibly answer — as
+**grey ghost text inside the empty input**, covering the placeholder. Nothing is
+inserted on its own:
+
+- press **Tab** in the composer to accept it — the text lands in the input
+  (caret at the end) and you edit or send it like anything you typed;
+- type anything yourself and the ghost **disappears immediately**; it does not
+  come back when you clear the draft — only the next finished turn produces a
+  new one;
+- it also hides while a turn is running, and switching to an idle session never
+  triggers a draft (no model call without a finished turn).
+
+The draft comes from the **logged** assistant message (the Host listens to the
+Session event feed for `turn/end` and drafts from the last assistant text of
+that turn — never from scraped DOM), follows the **生成 / 优化 model** setting,
+is cached per session for 30 minutes (re-renders and retries never re-bill the
+model), and subagent sessions are skipped. Switch it off in Tools settings with
+**AI 回复结束后自动生成灰色意向回复 / Auto suggested reply**.
 
 ## How it works
 
@@ -203,6 +248,20 @@ are left alone; keyboard focus stays in the composer.
   `agentDefaultModel.currentSelection()` or the Tools-settings override,
   stream the answer, and strip quotes/code fences. The composer draft is
   inserted into the Lexical composer via select-all + `insertText`.
+- Auto suggested reply (v0.9.0): the Host subscribes to `session/event`, keeps
+  the last assistant text of each **completed** turn per session (read backwards
+  from the `turn/end` seq through `session.eventAt`, falling back to
+  `snapshotEvents()`), and the `suggest.auto` RPC drafts from it with the same
+  suggest pipeline as the Generate button, caching the result per session for
+  30 min. The client registers a second `conversation.input.overlay` bootstrap
+  (`dsh-tools-auto-suggest`), asks `suggest.auto` when the composer's
+  `useSession(s => s.running)` flips true → false (never on mount), and mounts
+  a `pointer-events: none` ghost div inside the composer's overlay anchor,
+  aligned to the editor's first text line (recomputed when shown, so the phrase
+  bar or attachments pushing the editor down never misplace it). Tab is a
+  capture-phase `keydown` listener on `document`, accepted through the slot's
+  `inputActions.setDraft` (fallback: select-all + `insertText`); a non-empty
+  `useInput` draft dismisses the current suggestion until the next turn ends.
 
 ## Verify / debug
 
@@ -226,6 +285,11 @@ are left alone; keyboard focus stays in the composer.
   disposal.
 - `node scripts/test-two-stage.cjs` — the hidden two-stage restart helper
   against dummy processes (needs the Electron node binary wiring it uses).
+- `node scripts/test-auto-suggest.mjs` — auto suggested reply: last-assistant
+  text of a turn (`eventAt` + `snapshotEvents` fallback), aborted/subagent
+  filtering, `suggest.auto` through the route (draft from the logged text,
+  per-turn cache, DOM-scrape fallback, bad payload), the settings kill switch,
+  teardown unsubscription.
 - Host-side diagnostics go to `%TEMP%\dsh-tools-debug.log` (module load,
   dispatch results, suggest timing, restart decisions).
 

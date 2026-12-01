@@ -83,8 +83,9 @@ const sandbox = {
     head: fakeElement('head'),
     body: fakeElement('body'),
     documentElement: { lang: 'zh' },
-    addEventListener: (type, fn) => { (documentListeners[type] ??= []).push(fn); },
-    removeEventListener: () => {},
+    // DOM semantics: adding the same listener (same fn) twice is a no-op; remove deletes it.
+    addEventListener: (type, fn) => { const list = (documentListeners[type] ??= []); if (!list.includes(fn)) list.push(fn); },
+    removeEventListener: (type, fn) => { const list = documentListeners[type]; if (list) { const at = list.indexOf(fn); if (at >= 0) list.splice(at, 1); } },
     querySelector: () => null,
     execCommand: (...args) => { execCommands.push(args); return true; },
   },
@@ -274,6 +275,9 @@ const stubs = {
     days: Array.from({ length: 14 }, (_, i) => ({ day: `2026-11-${String(10 + i)}`, isToday: i === 13, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, requests: 0, total: i === 13 ? 1_234_500 : i === 12 ? 40_000 : 0 })),
     activeSessions: 4,
   } }),
+  // v0.9.0 auto suggested reply: the Host drafts from the logged assistant
+  // message; the client only passes sessionId/lang (+ DOM fallback text).
+  'suggest.auto': (payload) => ({ ok: true, value: { draft: '好的，我先看一下这个分支规则。', lang: payload?.lang ?? 'zh', seq: 5 } }),
 };
 const call = async (method, payload) => {
   calls.push({ method, payload });
@@ -282,11 +286,27 @@ const call = async (method, payload) => {
 };
 
 const registrations = [];
+const slotSetups = []; // ctx.slots.inject(name, setup) — setup is the effect body (re-run on slot re-declaration)
 const fibers = [];       // ctx.inject(names, cb) captures
 const fakeTabs = {       // sidebarRightTabs registry stub
   defs: [],
   disposed: [],
   register(def) { this.defs.push(def); const h = { def }; this.disposed.push(h); return () => { h.gone = true; }; },
+};
+let registerOverride = null; // race simulation: throws for a duplicate live entry id
+// Cold page load emulation: shell slots are declared before dsh-tools' apply()
+// runs, but the conversation composer slots are declared ~1s later (the shell
+// loads first). ctx.slots.register() on an undeclared slot throws exactly like
+// the renderer; ctx.slots.inject() defers the setup until declareSlots().
+const declaredSlots = new Set();
+const pendingSetups = [];
+const isDeclared = (name) => declaredSlots.has(name) || (typeof name === 'string' && !name.startsWith('conversation.'));
+const declareSlots = (...names) => {
+  names.forEach((n) => declaredSlots.add(n));
+  for (const p of pendingSetups.filter((x) => isDeclared(x.name))) {
+    pendingSetups.splice(pendingSetups.indexOf(p), 1);
+    p.setup();
+  }
 };
 const ctx = {
   get: () => undefined,
@@ -297,8 +317,22 @@ const ctx = {
     return fiber;
   },
   slots: {
-    register: (reg, render) => { registrations.push({ slot: reg.name, ...reg, render }); return () => {}; },
-    inject: (name, setup) => setup(),
+    register: (reg, render) => {
+      if (registerOverride) registerOverride(reg);
+      if (!isDeclared(reg.name)) throw new Error(`slot "${reg.name}" is not declared (a parent entry's children table must declare it)`);
+      const entry = { slot: reg.name, ...reg, render, unregistered: false };
+      registrations.push(entry);
+      return () => { entry.unregistered = true; };
+    },
+    inject: (name, setup) => {
+      slotSetups.push({ name, setup });
+      if (!isDeclared(name)) {
+        const pending = { name, setup };
+        pendingSetups.push(pending);
+        return () => { const at = pendingSetups.indexOf(pending); if (at >= 0) pendingSetups.splice(at, 1); };
+      }
+      return setup();
+    },
   },
 };
 
@@ -318,6 +352,21 @@ const check = (label, condition) => {
 };
 
 const dispose = mod.apply(ctx);
+
+// Cold page load: apply() ran BEFORE the shell declared the composer slots.
+// Nothing composer-related may be registered yet, and nothing may have thrown
+// (a direct ctx.slots.register() on an undeclared slot would have failed
+// silently in the console — the v0.9.0 "no ghost after restart" bug).
+check('cold boot: composer slots not yet declared', !isDeclared('conversation.input.overlay'));
+check('cold boot: ghost not registered before the declaration', registrations.find((r) => r.id === 'dsh-tools-auto-suggest') === undefined);
+check('cold boot: ghost setup is waiting for the declaration', pendingSetups.some((p) => p.name === 'conversation.input.overlay' && /autoSuggest-inject/.test(String(p.setup))));
+check('cold boot: phrase bar setup is waiting too', pendingSetups.some((p) => p.name === 'conversation.input.overlay' && /dsh-tools-phrases/.test(String(p.setup))));
+check('cold boot: no Tab listener before the declaration', !(documentListeners.keydown ?? []).some((fn) => /autoSuggest|Tab/.test(String(fn))));
+declareSlots('conversation.input.overlay', 'conversation.input.right');
+check('declaration: ghost registered', registrations.find((r) => r.id === 'dsh-tools-auto-suggest') !== undefined);
+check('declaration: phrase bar registered', registrations.find((r) => r.id === 'dsh-tools-phrases') !== undefined);
+check('declaration: composer buttons registered', registrations.some((r) => r.slot === 'conversation.input.right'));
+check('declaration: pending setups drained', pendingSetups.length === 0);
 
 // 0) guide type registration via the sidebarRightTabs capture
 const tabsFiber = fibers.find((f) => f.names.includes('sidebarRightTabs'));
@@ -687,6 +736,125 @@ const runEffects = async () => {
   chipTree = usageTree();
   check('aria-expanded resets after close',
     findAll(chipTree, byClass('dsh-tools-usageChip'))[0]?.props['aria-expanded'] === 'false');
+
+  // 8b) v0.9.0 auto suggested reply: ghost text after a turn, Tab accepts,
+  // typing dismisses. The composer card / overlay anchor / editor are fake
+  // DOM nodes wired by hand (closest + querySelector).
+  const ghostReg = registrations.find((r) => r.id === 'dsh-tools-auto-suggest');
+  check('auto-suggest registered on the composer overlay', ghostReg?.slot === 'conversation.input.overlay');
+  const editorNode = fakeElement('div');
+  editorNode.setAttribute('contenteditable', 'true');
+  editorNode.getBoundingClientRect = () => ({ top: 300, left: 14, bottom: 336, right: 600, width: 586, height: 36 });
+  const hostNode = fakeElement('div');
+  hostNode.getBoundingClientRect = () => ({ top: 288, left: 0, bottom: 288, right: 620, width: 620, height: 0 });
+  const cardNode = fakeElement('div');
+  cardNode.querySelector = (sel) => (sel === '[data-composer-overlay]' ? hostNode
+    : sel === '[contenteditable="true"]' || sel === '[contenteditable]' ? editorNode : null);
+  cardNode.contains = (node) => node === editorNode || node === cardNode;
+  const bootstrapNode = fakeElement('span');
+  bootstrapNode.closest = (sel) => (sel === '[data-composer-card]' ? cardNode : null);
+  const sessionSnapshot = { running: true };
+  const inputState = { draft: '' };
+  const setDraftCalls = [];
+  const ghostProps = {
+    sessionId: 's2',
+    useSession: (select) => select(sessionSnapshot),
+    useInput: (select) => select(inputState),
+    inputActions: { setDraft: (text) => { setDraftCalls.push(text); inputState.draft = text; } },
+  };
+  const runGhostEffects = async () => {
+    for (const [instKey, inst] of react.instances) {
+      if (!instKey.startsWith('GhostHost#')) continue;
+      for (const slot of inst.slots.values()) {
+        if (slot.kind === 'effect' && slot.value?.fn) {
+          try { slot.value.fn(); } catch (error) { console.error('FAIL ghost effect:', error); process.exitCode = 1; }
+        }
+      }
+    }
+    await settle(); await settle();
+  };
+  const renderGhost = async () => {
+    const tree = materialize(react, react.createElement(ghostReg.render, ghostProps), 'ghost', []);
+    const hostSpan = findAll(tree, byClass('dsh-tools-ghostHost'))[0];
+    hostSpan.props.ref(bootstrapNode);   // materialize's stand-in has no card → re-point
+    await runGhostEffects();
+    return tree;
+  };
+  const ghostEl = () => hostNode.children.find((c) => c.className === 'dsh-tools-ghost');
+  await renderGhost();                                   // mounted while a turn is running
+  check('no request while the turn is running', calls.filter((c) => c.method === 'suggest.auto').length === 0);
+  check('ghost node created hidden in the overlay anchor', ghostEl()?.hidden === true && ghostEl()?.children.length === 2);
+  sessionSnapshot.running = false;                       // turn finished
+  await renderGhost();
+  const autoCalls = calls.filter((c) => c.method === 'suggest.auto');
+  check('turn end requests exactly one suggestion', autoCalls.length === 1, `calls=${autoCalls.length}`);
+  check('request carries sessionId/lang and a DOM fallback', autoCalls[0]?.payload?.sessionId === 's2'
+    && autoCalls[0]?.payload?.lang === 'zh' && typeof autoCalls[0]?.payload?.lastReply === 'string');
+  await renderGhost();                                   // state now holds the draft → show
+  check('ghost shows the drafted text when the composer is empty', ghostEl()?.hidden === false
+    && ghostEl()?.firstChild?.textContent === '好的，我先看一下这个分支规则。');
+  check('ghost aligned to the editor line and labelled', ghostEl()?.style?.top === '12px'
+    && ghostEl()?.style?.left === '14px' && ghostEl()?.title?.includes('Tab'));
+  check('keycap rendered', ghostEl()?.children?.[1]?.textContent === 'Tab');
+  await renderGhost();                                   // re-run effects: still one request
+  check('no duplicate request on re-render', calls.filter((c) => c.method === 'suggest.auto').length === 1);
+  // Tab inside the editor accepts the ghost through inputActions.setDraft.
+  let prevented = 0;
+  const tabTarget = { closest: (sel) => (sel === '[data-composer-card]' ? cardNode
+    : sel === '[contenteditable="true"]' ? editorNode : null) };
+  (documentListeners.keydown ?? []).forEach((fn) => fn({
+    key: 'Tab', target: tabTarget, preventDefault() { prevented += 1; }, stopPropagation() {},
+  }));
+  check('Tab accepts the suggestion into the input', prevented === 1 && setDraftCalls.length === 1
+    && setDraftCalls[0] === '好的，我先看一下这个分支规则。');
+  await renderGhost();                                   // draft non-empty → dismissed
+  check('ghost hides once the draft has text', ghostEl()?.hidden === true);
+  inputState.draft = '';
+  await renderGhost();
+  check('dismissed suggestion does not come back after clearing', ghostEl()?.hidden === true);
+  // Tab with no visible ghost must fall through untouched.
+  (documentListeners.keydown ?? []).forEach((fn) => fn({
+    key: 'Tab', target: tabTarget, preventDefault() { prevented += 1; }, stopPropagation() {},
+  }));
+  check('Tab is untouched without a suggestion', prevented === 1 && setDraftCalls.length === 1);
+
+  // 8b) Slot re-declaration race (cold page load): the renderer re-runs the inject
+  // effect body while the previous entry's disposal is still pending, so the
+  // second ctx.slots.register() throws "already has an entry with id". The body
+  // must swallow that, retry shortly after, and never throw into the renderer.
+  {
+    const ghostSetup = slotSetups.find((s) => s.name === 'conversation.input.overlay' && /autoSuggest-inject/.test(String(s.setup)));
+    check('auto-suggest inject setup captured', typeof ghostSetup?.setup === 'function');
+    const liveGhostIds = () => registrations.filter((r) => r.id === 'dsh-tools-auto-suggest' && !r.unregistered);
+    const before = liveGhostIds().length;
+    const listenersBeforeRace = (documentListeners.keydown ?? []).length; // other features (history nav) also listen
+    registerOverride = (reg) => {
+      if (reg.id === 'dsh-tools-auto-suggest' && liveGhostIds().length > 0) {
+        throw new Error('list slot "conversation.input.overlay" already has an entry with id "dsh-tools-auto-suggest"');
+      }
+    };
+    // First registration attempt (old entry still live) → throws inside, retry scheduled.
+    let retryDispose = null;
+    let threw = null;
+    try { retryDispose = ghostSetup.setup(); } catch (error) { threw = error; }
+    check('re-declaration body does not throw into the renderer', threw === null);
+    check('no new entry while the stale one is live', liveGhostIds().length === before);
+    // The stale entry gets disposed (async in the real renderer) before the retry fires.
+    registrations.filter((r) => r.id === 'dsh-tools-auto-suggest' && !r.unregistered).forEach((r) => { r.unregistered = true; });
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    registerOverride = null;
+    check('retry re-registered the ghost entry', liveGhostIds().length === 1);
+    check('retry reports the duplicate through the beacon', calls.some((c) => c.method === 'debug.beacon' && c.payload?.tag === 'autoSuggest-register-retry'));
+    const listenersAfterRace = (documentListeners.keydown ?? []).length;
+    check('race keeps exactly one Tab listener registered', listenersAfterRace === listenersBeforeRace);
+    // Disposing the re-declared body unregisters the retried entry and the listener.
+    if (typeof retryDispose === 'function') retryDispose();
+    check('dispose after retry unregisters the entry', liveGhostIds().length === 0);
+    check('dispose after retry removes the Tab listener', (documentListeners.keydown ?? []).length === listenersBeforeRace - 1);
+    // Leave a freshly registered ghost for the remaining checks (its disposer is
+    // collected by the module cleanup through the original body run).
+    ghostSetup.setup();
+  }
 
   // 9) dispose unregisters the type
   dispose();

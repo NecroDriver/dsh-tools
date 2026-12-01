@@ -35,7 +35,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.8.4';
+const MODULE_VERSION = 'v0.9.0';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -336,6 +336,7 @@ const METHODS = {
   },
   'dev.reconcile': handleDevReconcile,
   suggest: handleSuggest,
+  'suggest.auto': handleSuggestAuto,
   optimize: handleOptimize,
   'settings.get': async () => ({ ok: true, value: { settings: getSettings() } }),
   'settings.set': handleSettingsSet,
@@ -367,7 +368,9 @@ const METHODS = {
 const DEFAULT_SETTINGS = Object.freeze({
   // openSidebar: expand the right sidebar once when a Session the user has
   // just created comes on screen (the app itself always starts it collapsed).
-  features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true, usage: true, openSidebar: true },
+  // autoSuggest: after each completed AI turn draft an "intended reply" that
+  // the composer shows as grey ghost text (Tab accepts it).
+  features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true, usage: true, openSidebar: true, autoSuggest: true },
   model: { provider: '', model: '' },   // '' = follow the app's default model
   sc: { roots: [] },                    // extra source-control scan roots (absolute dirs)
   phrases: [],                          // quick phrases floating above the composer (max 5)
@@ -753,6 +756,138 @@ async function handleSuggest(payload) {
     return failure('empty-context', 'No assistant reply text was provided to draft from.');
   }
   return runAssist('suggest', { source: payload.lastReply, lang: payload.lang });
+}
+
+// ---- auto suggested reply (ghost text in the composer) --------------------
+//
+// Every completed turn publishes its last assistant text through the Host's
+// `session/event` feed. The Client asks `suggest.auto` as soon as the composer
+// sees the turn finish; the Host drafts the intended reply from the LOGGED
+// text (never from scraped DOM) and caches the result per Session, so
+// re-renders, retries and tab switches never re-bill the model for one turn.
+
+const AUTO_SUGGEST_TTL_MS = 30 * 60_000;   // a cached draft stays reusable this long
+const AUTO_SUGGEST_MAX_SESSIONS = 32;      // bound memory when many Sessions are open
+
+/** sessionId → { seq, turn, lastReply, time } for the latest completed turn. */
+const autoSuggestTurnEnds = new Map();
+/** sessionId → { seq, state: 'pending' | 'ready' | 'failed', draft, time, promise }. */
+const autoSuggestCache = new Map();
+
+function pruneAutoSuggestMaps() {
+  for (const map of [autoSuggestTurnEnds, autoSuggestCache]) {
+    if (map.size <= AUTO_SUGGEST_MAX_SESSIONS) continue;
+    const ordered = [...map.entries()].sort((a, b) => (b[1]?.time ?? 0) - (a[1]?.time ?? 0));
+    for (const [key] of ordered.slice(AUTO_SUGGEST_MAX_SESSIONS)) map.delete(key);
+  }
+}
+
+/** Plain text of an AssistantMessage (text blocks joined with newlines, trimmed). */
+export function assistantTextOf(message) {
+  const content = Array.isArray(message?.content) ? message.content : [];
+  const parts = [];
+  for (const block of content) {
+    if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
+  }
+  return parts.join('\n').trim();
+}
+
+/**
+ * Text of the last non-interrupted assistant message logged for `turn`,
+ * scanning the Session log backwards from `endSeq`. Returns '' when the
+ * Session object exposes no readable log or nothing was said in that turn.
+ */
+export function lastAssistantTextOfTurn(session, turn, endSeq) {
+  if (session === null || typeof session !== 'object') return '';
+  try {
+    const from = Number.isInteger(endSeq) ? endSeq : (typeof session.seq === 'number' ? session.seq : 0);
+    if (typeof session.eventAt === 'function') {
+      let fallback = '';
+      for (let seq = from - 1; seq >= 0; seq -= 1) {
+        const event = session.eventAt(seq);
+        if (event === undefined) break;
+        if (event.type === 'turn/start' && event.data?.turn === turn) break;   // left the turn
+        if (event.type !== 'assistant/message' || event.data?.turn !== turn) continue;
+        if (event.data.interrupted === true) { fallback = fallback || assistantTextOf(event.data.message); continue; }
+        const text = assistantTextOf(event.data.message);
+        if (text !== '') return text;
+      }
+      if (fallback.trim() !== '') return fallback;
+      return '';
+    }
+    const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : [];
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index];
+      if (event?.type === 'turn/start' && event.data?.turn === turn) break;
+      if (event?.type !== 'assistant/message' || event.data?.turn !== turn || event.data?.interrupted === true) continue;
+      const text = assistantTextOf(event.data.message);
+      if (text !== '') return text;
+    }
+  } catch (error) {
+    debugLog(`auto-suggest read failed: ${String(error?.message ?? error)}`);
+  }
+  return '';
+}
+
+/** `session/event` listener: remember the last assistant text of each completed turn. */
+export function onSessionEvent(session, event) {
+  if (event?.type !== 'turn/end' || event.data?.reason?.kind !== 'completed') return;
+  const sessionId = typeof session?.id === 'string' ? session.id : '';
+  if (sessionId === '' || session.header?.origin === 'subagent') return;
+  const { turn } = event.data;
+  const lastReply = lastAssistantTextOfTurn(session, turn, event.seq);
+  if (lastReply === '') {
+    autoSuggestTurnEnds.delete(sessionId);
+    return;
+  }
+  autoSuggestTurnEnds.set(sessionId, { seq: event.seq, turn, lastReply, time: Date.now() });
+  pruneAutoSuggestMaps();
+}
+
+/** `suggest.auto` — draft the intended reply for the Session's latest completed turn. */
+async function handleSuggestAuto(payload) {
+  if (!isRecord(payload) || typeof payload.sessionId !== 'string' || payload.sessionId === '') {
+    return failure('bad-request', 'suggest.auto needs the sessionId of the composer.');
+  }
+  if (getSettings().features.autoSuggest === false) {
+    return failure('disabled', 'Auto suggested reply is switched off in dsh-tools settings.');
+  }
+  const sessionId = payload.sessionId;
+  const lang = payload.lang === 'en' ? 'en' : 'zh';
+  // Source text: the logged assistant reply; the Client's DOM scrape is only a
+  // fallback (e.g. after a Host reload that emptied the turn map).
+  const turnEnd = autoSuggestTurnEnds.get(sessionId);
+  const source = turnEnd !== undefined ? turnEnd.lastReply
+    : (typeof payload.lastReply === 'string' ? payload.lastReply : '');
+  if (source.trim() === '') {
+    return failure('empty-context', 'No assistant reply to draft from.');
+  }
+  const seq = turnEnd !== undefined ? turnEnd.seq : 0;
+  const cached = autoSuggestCache.get(sessionId);
+  if (cached !== undefined && cached.seq === seq) {
+    if (Date.now() - cached.time <= AUTO_SUGGEST_TTL_MS) {
+      if (cached.state === 'ready') return { ok: true, value: { draft: cached.draft, lang, seq } };
+      if (cached.state === 'pending' && cached.promise !== null) return cached.promise;
+    }
+    autoSuggestCache.delete(sessionId);   // expired or failed: draft again
+  }
+  const entry = { seq, state: 'pending', draft: '', time: Date.now(), promise: null };
+  entry.promise = runAssist('suggest', { source, lang }).then((result) => {
+    entry.state = result.ok ? 'ready' : 'failed';
+    entry.draft = result.ok ? result.value.draft : '';
+    entry.time = Date.now();
+    entry.promise = null;
+    debugLog(`suggest.auto ${entry.state} seq=${seq} in=${source.length}ch${result.ok ? ` out=${entry.draft.length}ch` : ''}`);
+    return result.ok ? { ok: true, value: { draft: entry.draft, lang, seq } } : result;
+  });
+  autoSuggestCache.set(sessionId, entry);
+  pruneAutoSuggestMaps();
+  return entry.promise;
+}
+
+function resetAutoSuggestState() {
+  autoSuggestTurnEnds.clear();
+  autoSuggestCache.clear();
 }
 
 async function handleOptimize(payload) {
@@ -2047,17 +2182,31 @@ export function apply(ctx) {
     sessionQueryService = service;
     resetUsageState(); // new Host generation: no stale cross-day aggregates
   }, () => { sessionQueryService = null; }, log);
+  // v0.9.0: the auto suggested reply drafts from the LOGGED assistant text, so
+  // subscribe to the Session event feed (turn/end). Events need no `inject`.
+  let stopSessionEvents = () => {};
+  try {
+    if (typeof ctx?.on === 'function') {
+      const dispose = ctx.on('session/event', onSessionEvent);
+      stopSessionEvents = () => { try { dispose?.(); } catch { /* already gone */ } };
+      log('[dsh-tools] session/event feed subscribed (auto suggested reply)');
+      debugLog('session/event feed subscribed');
+    }
+  } catch (error) {
+    log(`[dsh-tools] session/event subscription failed: ${error?.message ?? error}`, 'warn');
+  }
   // Teardown: Cordis only honors ctx.effect() disposers on plugin stop — a
   // plain return value is IGNORED, which left routes owned by dead fibers
   // serving stale code after HMR swaps (found 2026-11-23: /api/dsh-tools was
   // still answered by the v0.6.0 fiber across three "hot" updates). Register
   // the real hook when present; keep the return value for bare test stubs.
   let tornDown = false;
-  const stops = [stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopFetch, stopRoute];
+  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopFetch, stopRoute];
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;
     resetUsageState();
+    resetAutoSuggestState();
     // v0.8.1: interactive console sessions must not outlive the plugin —
     // kill every still-running child (pull / prisma) so hot-swaps and
     // uninstalls never leak processes.

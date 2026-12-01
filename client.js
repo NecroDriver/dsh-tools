@@ -147,6 +147,10 @@ window.__ModuleLoader__.load({
         phrasesFull: '最多 5 条，先删除一条再添加',
         phrasesPlaceholder: '输入常用语，如：使用 xxx skill，优化这份代码',
         fPhrases: '输入框常用语悬浮条',
+        fAutoSuggest: 'AI 回复结束后自动生成灰色意向回复（Tab 采纳）',
+        autoSuggestTitle: '意向回复',
+        autoSuggestHint: '按 Tab 采纳这条意向回复',
+        autoSuggestKey: 'Tab',
         scRootsTitle: '资源控制扫描根目录',
         scRootsIntro: '自动扫描所有工作区目录；可再添加其他根目录（向下最多 3 层）。',
         scAddRoot: '添加目录',
@@ -298,6 +302,10 @@ window.__ModuleLoader__.load({
         phrasesFull: 'Maximum 5 phrases; remove one first',
         phrasesPlaceholder: 'Type a phrase, e.g.: Use the xxx skill to optimize this code',
         fPhrases: 'Composer quick-phrase bar',
+        fAutoSuggest: 'Auto suggested reply after each AI turn (Tab to accept)',
+        autoSuggestTitle: 'Suggested reply',
+        autoSuggestHint: 'Press Tab to accept this suggested reply',
+        autoSuggestKey: 'Tab',
         scRootsTitle: 'Source Control scan roots',
         scRootsIntro: 'Workspace directories are scanned automatically; add more roots (up to 3 levels deep).',
         scAddRoot: 'Add directory',
@@ -336,6 +344,7 @@ window.__ModuleLoader__.load({
       phrases: true,
       usage: true,
       openSidebar: true,
+      autoSuggest: true,
     };
     const modelOverride = { provider: '', model: '' };
     // apply() installs a hook so flag changes can (un)mount the caption menu.
@@ -475,6 +484,16 @@ window.__ModuleLoader__.load({
       // the contenteditable stops accepting input and dims; buttons stay alive
       // so the state is visible, and the lock releases on success OR failure.
       '[data-composer-card][data-dsh-tools-locked] [contenteditable]{opacity:.5;pointer-events:none;}',
+      // ---- auto suggested reply: grey ghost text over the empty composer ----
+      // v0.9.0: mounted inside the composer's overlay anchor (position:absolute;
+      // height:0), so the ghost is lifted to the editor's first text line
+      // (8px card padding + 4px editor padding) and painted above the native
+      // placeholder (z-index:1 — the anchor precedes the editor in DOM order).
+      // It never takes events: Tab is handled by a document-level key listener.
+      '.dsh-tools-ghost{position:absolute;top:12px;left:14px;right:8px;height:24px;display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-caption));background:var(--dsw-specific-input-major,transparent);pointer-events:none;user-select:none;z-index:1;font:inherit;white-space:nowrap;overflow:hidden;}',
+      '.dsh-tools-ghost[hidden]{display:none;}',
+      '.dsh-tools-ghostText{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.dsh-tools-ghostKey{flex:0 0 auto;font-size:11px;line-height:16px;padding:0 6px;border:1px solid var(--dsw-alias-border-l4,var(--dsw-alias-border-l2));border-radius:4px;color:var(--dsw-alias-label-caption,var(--dsw-alias-label-secondary));}',
       // ---- settings panel (settings.section slot) ----
       '.dsh-tools-panel{display:flex;flex-direction:column;gap:16px;font-size:14px;color:var(--dsw-alias-label-primary);}',
       '.dsh-tools-panel section{display:flex;flex-direction:column;gap:10px;}',
@@ -1097,7 +1116,8 @@ window.__ModuleLoader__.load({
     // prose lives in kind="assistant-step" rows. innerText is the rendered
     // markdown, which is exactly what a reader would reply to.
     function findLastAssistantText() {
-      const rows = document.querySelectorAll('[data-chat-flow-kind="assistant-step"]');
+      const rows = typeof document.querySelectorAll === 'function'
+        ? document.querySelectorAll('[data-chat-flow-kind="assistant-step"]') : [];
       for (let i = rows.length - 1; i >= 0; i -= 1) {
         const text = (rows[i].innerText ?? '').trim();
         if (text !== '') return text;
@@ -1689,6 +1709,281 @@ window.__ModuleLoader__.load({
           return effectBody();
         };
 
+        // ---- auto suggested reply (grey ghost text inside the composer) ----
+        // v0.9.0: when an AI turn finishes, ask the Host (`suggest.auto`) for a
+        // short "intended reply" drafted from the logged assistant message. It
+        // renders as grey ghost text over the EMPTY composer (covering the
+        // placeholder). Tab accepts it into the input; typing anything yourself
+        // dismisses it until the next turn ends. The slot renders only an
+        // invisible bootstrap span — the ghost is a plain DOM node appended to
+        // the composer's overlay anchor (same technique as the phrase bar), so
+        // it never fights Lexical for the editor's content.
+        const registerAutoSuggest = () => {
+          if (React === null || typeof ctx?.slots?.register !== 'function'
+            || typeof ctx.slots.inject !== 'function') {
+            beacon('autoSuggest-reg', { skipped: true, hasReact: React !== null });
+            return () => {};
+          }
+          ensureGenStyles();
+          beacon('autoSuggest-reg', { ok: true });
+
+          // Shared with the document-level Tab handler (plain DOM, below).
+          const live = { suggestion: null, inputActions: null };
+          let propsLogged = false;
+
+          const acceptSuggestion = (editable, text) => {
+            let inserted = false;
+            const actions = live.inputActions;
+            if (actions !== null && typeof actions.setDraft === 'function') {
+              try { actions.setDraft(text); inserted = true; } catch { inserted = false; }
+            }
+            if (!inserted) insertDraftIntoComposer(editable, text);
+            try {
+              editable.focus();
+              const selection = window.getSelection();
+              if (selection !== null) {
+                const range = document.createRange();
+                range.selectNodeContents(editable);
+                range.collapse(false);   // caret after the accepted text
+                selection.removeAllRanges();
+                selection.addRange(range);
+              }
+            } catch { /* best effort — the text is in regardless */ }
+          };
+
+          // Tab anywhere inside the composer's editor accepts the ghost. The
+          // listener is capture-phase on document so it wins over the editor's
+          // own keymap; everything else (modifiers, non-empty draft) falls
+          // through untouched.
+          const onKeyDown = (event) => {
+            if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+            if (event.defaultPrevented) return;
+            const suggestion = live.suggestion;
+            if (suggestion === null || typeof suggestion.draft !== 'string' || suggestion.draft === '') return;
+            const target = event.target;
+            // Duck-typed (no instanceof) so events from any realm work.
+            if (target === null || typeof target !== 'object' || typeof target.closest !== 'function') return;
+            const card = target.closest('[data-composer-card]');
+            if (card === null) return;
+            const editable = target.closest('[contenteditable="true"]');
+            if (editable === null || !card.contains(editable)) return;
+            if (readComposerText(target) !== '') return;
+            event.preventDefault();
+            event.stopPropagation();
+            acceptSuggestion(editable, suggestion.draft);
+          };
+
+          const GhostHost = (props) => {
+            const { sessionId, useSession, useInput, inputActions } = props ?? {};
+            if (!propsLogged) {
+              propsLogged = true;
+              call('debug.beacon', { tag: 'autoSuggest.props', keys: Object.keys(props ?? {}).sort() }).catch(() => {});
+            }
+            const running = typeof useSession === 'function'
+              ? (useSession((snapshot) => snapshot?.running === true) ?? false) : false;
+            const draft = typeof useInput === 'function'
+              ? (useInput((state) => (typeof state?.draft === 'string' ? state.draft : '')) ?? '') : '';
+            const [suggestion, setSuggestion] = React.useState(null);   // { key, draft, seq }
+            const [dismissedKey, setDismissedKey] = React.useState(null);
+            const bootstrapRef = React.useRef(null);
+            const ghostRef = React.useRef(null);
+            const hostRef = React.useRef(null);
+            const previousRunningRef = React.useRef(running);
+            const generationRef = React.useRef(0);
+            const aliveRef = React.useRef(true);
+            const aliveLoggedRef = React.useRef(false);
+            const sessionRef = React.useRef(sessionId);
+            sessionRef.current = sessionId;
+
+            React.useEffect(() => {
+              aliveRef.current = true;
+              return () => { aliveRef.current = false; };
+            }, []);
+
+            // Turn finished (running true → false) → ask the Host once. Never
+            // on mount: switching to an idle Session must not bill the model.
+            React.useEffect(() => {
+              const wasRunning = previousRunningRef.current;
+              previousRunningRef.current = running;
+              if (running) {
+                if (!aliveLoggedRef.current) {
+                  aliveLoggedRef.current = true;
+                  beacon('autoSuggest-alive', { id: typeof sessionRef.current === 'string', flag: featureFlags.autoSuggest });
+                }
+                return;
+              }
+              if (!wasRunning) return;
+              beacon('autoSuggest-turn-end', { id: typeof sessionRef.current === 'string', flag: featureFlags.autoSuggest });
+              if (featureFlags.autoSuggest !== true) return;
+              const id = sessionRef.current;
+              if (typeof id !== 'string' || id === '' || !aliveRef.current) return;
+              const key = `${id}#${++generationRef.current}`;
+              const request = { sessionId: id, lang: lang === 'en' ? 'en' : 'zh', lastReply: findLastAssistantText() };
+              Promise.resolve()
+                .then(() => call('suggest.auto', request))
+                .then((result) => {
+                  if (!aliveRef.current) return;
+                  const text = result?.ok === true ? result.value?.draft : '';
+                  beacon('autoSuggest-result', { ok: result?.ok === true, len: typeof text === 'string' ? text.length : -1, error: result?.error?.code ?? null });
+                  if (typeof text !== 'string' || text === '') return;
+                  setSuggestion({ key, draft: text, seq: result.value?.seq ?? 0 });
+                })
+                .catch((error) => {
+                  beacon('autoSuggest-call-fail', { message: String(error?.message ?? error) });
+                  /* the ghost is optional — stay silent */
+                });
+            }, [running]);
+
+            const empty = draft.trim() === '';
+            const active = suggestion !== null && dismissedKey !== suggestion.key ? suggestion : null;
+            const show = active !== null && empty && !running && featureFlags.autoSuggest === true;
+
+            // Typing anything yourself dismisses the current suggestion for good.
+            React.useEffect(() => {
+              if (empty || suggestion === null || dismissedKey === suggestion.key) return;
+              setDismissedKey(suggestion.key);
+            }, [empty, suggestion, dismissedKey]);
+
+            React.useEffect(() => {
+              live.suggestion = show ? active : null;
+              live.inputActions = inputActions ?? live.inputActions;
+            }, [show, active, inputActions]);
+
+            // Align the ghost with the editor's first text line (the phrase
+            // bar or attachments may push the editor down inside the card).
+            const alignGhost = (el, card) => {
+              const editor = card.querySelector('[contenteditable="true"]');
+              const host = hostRef.current;
+              if (editor === null || host === null) return;
+              const editorRect = editor.getBoundingClientRect();
+              const hostRect = host.getBoundingClientRect();
+              const style = typeof window.getComputedStyle === 'function'
+                ? window.getComputedStyle(editor) : null;
+              const lineHeight = style ? parseFloat(style.lineHeight) : NaN;
+              const padTop = style ? (parseFloat(style.paddingTop) || 0) : 0;
+              const padLeft = style ? (parseFloat(style.paddingLeft) || 0) : 0;
+              el.style.top = `${editorRect.top - hostRect.top + padTop}px`;
+              el.style.left = `${editorRect.left - hostRect.left + padLeft}px`;
+              if (Number.isFinite(lineHeight) && lineHeight > 0) {
+                el.style.height = `${lineHeight}px`;
+                el.style.lineHeight = `${lineHeight}px`;
+              }
+            };
+
+            // Bootstrap span → composer card → overlay anchor; the ghost node
+            // lives there for the component's whole lifetime. Idempotent: a
+            // re-attach keeps the existing ghost (the visibility effect below
+            // only re-runs when show/active change, so a fresh hidden node
+            // would otherwise swallow a visible suggestion).
+            const attachBootstrap = React.useCallback((node) => {
+              const ghost = ghostRef.current;
+              if (node === null) {
+                if (ghost !== null) ghost.remove();
+                ghostRef.current = null;
+                hostRef.current = null;
+                return;
+              }
+              if (ghost !== null && ghost.isConnected) return;
+              const card = typeof node.closest === 'function' ? node.closest('[data-composer-card]') : null;
+              if (card === null) return;
+              const host = card.querySelector('[data-composer-overlay]') ?? node.parentElement ?? card;
+              const el = document.createElement('div');
+              el.className = 'dsh-tools-ghost';
+              el.hidden = true;
+              el.setAttribute('aria-hidden', 'true');
+              const text = document.createElement('span');
+              text.className = 'dsh-tools-ghostText';
+              const keycap = document.createElement('span');
+              keycap.className = 'dsh-tools-ghostKey';
+              keycap.textContent = t('autoSuggestKey');
+              el.append(text, keycap);
+              host.appendChild(el);
+              ghostRef.current = el;
+              hostRef.current = host;
+            }, []);
+
+            // Stable identity: React re-runs ref callbacks whenever their
+            // identity changes, which would detach/re-create the ghost on
+            // every render.
+            const bootstrapRefCallback = React.useCallback((node) => {
+              bootstrapRef.current = node;
+              attachBootstrap(node);
+            }, [attachBootstrap]);
+
+            React.useEffect(() => {
+              const el = ghostRef.current;
+              if (el === null) return;
+              if (!show) {
+                el.hidden = true;
+                return;
+              }
+              const card = bootstrapRef.current?.closest?.('[data-composer-card]') ?? null;
+              if (!el.isConnected && hostRef.current !== null) hostRef.current.appendChild(el);
+              if (card !== null) alignGhost(el, card);
+              el.firstChild.textContent = active.draft;
+              el.title = t('autoSuggestHint');
+              el.hidden = false;
+            }, [show, active]);
+
+            return React.createElement('span', {
+              ref: bootstrapRefCallback,
+              className: 'dsh-tools-ghostHost',
+              style: { display: 'none' },
+              'aria-hidden': 'true',
+            });
+          };
+
+          // Register through ctx.slots.inject(): on a cold page load the shell
+          // declares `conversation.input.overlay` ~1s AFTER this module's
+          // apply() runs, and a direct ctx.slots.register() throws
+          // "slot … is not declared" (which is exactly why the ghost went
+          // missing after an app restart while hot reloads worked). inject()
+          // waits for the declaration and re-runs this body on re-declaration.
+          // On re-declaration the renderer disposes the previous entry
+          // asynchronously, so the immediate re-register can hit
+          // "already has an entry with id" — retry briefly instead of throwing
+          // (an exception here retires the injection permanently).
+          const effectBody = () => ctx.slots.inject('conversation.input.overlay', () => {
+            const attemptRegistration = (attempt) => {
+              try {
+                const unregister = ctx.slots.register(
+                  { name: 'conversation.input.overlay', id: 'dsh-tools-auto-suggest', order: 9 },
+                  (props) => React.createElement(GhostHost, props),
+                );
+                beacon('autoSuggest-registered', { attempt });
+                return unregister;
+              } catch (error) {
+                const message = String(error?.message ?? error);
+                beacon('autoSuggest-register-retry', { attempt, message: message.slice(0, 160) });
+                if (attempt >= 12) return () => {};
+                let unregister = null;
+                let done = false;
+                const timer = setTimeout(() => {
+                  if (done) return;
+                  try { unregister = attemptRegistration(attempt + 1); } catch { /* give up */ }
+                }, 50);
+                return () => { done = true; clearTimeout(timer); if (unregister) unregister(); };
+              }
+            };
+
+            beacon('autoSuggest-inject', {});
+            let unregisterSlot = null;
+            try { unregisterSlot = attemptRegistration(1); } catch (error) {
+              beacon('autoSuggest-register-fail', { message: String(error?.message ?? error).slice(0, 160) });
+            }
+            document.addEventListener('keydown', onKeyDown, true);
+            return () => {
+              if (unregisterSlot) { try { unregisterSlot(); } catch { /* already gone */ } }
+              document.removeEventListener('keydown', onKeyDown, true);
+              live.suggestion = null;
+            };
+          });
+          if (typeof ctx.effect === 'function') {
+            return ctx.effect(effectBody, 'dsh-tools: auto suggested reply');
+          }
+          return effectBody();
+        };
+
         // ---- settings panel (slot settings.section) ----
         const registerSettingsPanel = () => {
           if (React === null || typeof ctx?.slots?.register !== 'function'
@@ -1701,6 +1996,7 @@ window.__ModuleLoader__.load({
             ['moreMenu', 'fMoreMenu'],
             ['generate', 'fGenerate'],
             ['optimize', 'fOptimize'],
+            ['autoSuggest', 'fAutoSuggest'],
             ['history', 'fHistory'],
             ['sc', 'fSc'],
             ['usage', 'fUsage'],
@@ -3721,6 +4017,14 @@ window.__ModuleLoader__.load({
           keep(registerPhrasesBar());
         } catch (error) {
           console.warn('[dsh-tools] phrases bar unavailable:', error);
+        }
+
+        // Auto suggested reply (grey ghost text, Tab accepts) in the composer.
+        try {
+          keep(registerAutoSuggest());
+        } catch (error) {
+          beacon('autoSuggest-reg-fail', { message: String(error?.message ?? error) });
+          console.warn('[dsh-tools] auto suggested reply unavailable:', error);
         }
 
         // Settings section in the app settings page.
