@@ -375,14 +375,20 @@ tabsFiber.cb({ sidebarRightTabs: fakeTabs });
 const sessionsFiber = fibers.find((f) => f.names.includes('sessions'));
 check('sessions fiber requested for root hints', sessionsFiber !== undefined);
 // Stable snapshot object — the real store caches; a fresh object per call
-// would look like an ever-changing snapshot to useSyncExternalStore.
-const fakeSessionsSnapshot = {
+// would look like an ever-changing snapshot to useSyncExternalStore. `let` +
+// subscribe stub so the v0.9.3 workspace-switch test can swap the cwd and
+// push the change through the store like the real sessions service does.
+let fakeSessionsSnapshot = {
   byId: {
     s1: { id: 's1', cwd: 'D:/Workspace/personal/reader', retainedBy: { mainView: 2 } },
     s2: { id: 's2', cwd: 'D:/Workspace/personal', retainedBy: {} },
   },
 };
-sessionsFiber.cb({ sessions: { list: { getSnapshot: () => fakeSessionsSnapshot } } });
+let sessionsChanged = () => {};
+sessionsFiber.cb({ sessions: { list: {
+  getSnapshot: () => fakeSessionsSnapshot,
+  subscribe: (onChange) => { sessionsChanged = onChange; return () => {}; },
+} } });
 check('tab type registered once', fakeTabs.defs.length === 1);
 const def = fakeTabs.defs[0];
 check('type id/kind', def?.id === 'dsh-tools-sc' && def?.kind === 'dsh-tools-sc');
@@ -423,15 +429,25 @@ const runEffects = async () => {
     `roots=${JSON.stringify(reposCall?.payload?.roots)}`);
   check('repo group shown', findAll(tree, byClass('dsh-tools-scRepoName'))[0]?.children[0] === 'repo-a');
   check('branch chip', findAll(tree, byClass('dsh-tools-scBranch'))[0]?.children[0] === 'main');
-  // Default collapsed (user request 2026-11-23): no file rows until expanded.
-  check('repo group collapsed by default',
-    findAll(tree, (n) => byClass('dsh-tools-scChev')(n) && String(n.props.className).includes('is-open')).length === 0
-    && findAll(tree, byClass('dsh-tools-scFiles')).length === 0
-    && findAll(tree, byClass('dsh-tools-scFile')).length === 0);
+  // Opening the panel expands the FIRST repository (v0.9.3, user request
+  // 2026-12-02): the chevron is open and its file rows are listed right away.
+  const openChevs = (node) => findAll(node, (n) => byClass('dsh-tools-scChev')(n) && String(n.props.className).includes('is-open'));
+  check('first repo group expanded by default',
+    openChevs(tree).length === 1
+    && findAll(tree, byClass('dsh-tools-scFiles')).length === 1
+    && findAll(tree, byClass('dsh-tools-scFile')).length === 3);
+  check('group head aria-expanded is true',
+    findAll(tree, byClass('dsh-tools-scGroupHeadMain'))[0]?.props['aria-expanded'] === true);
+  // Clicking the head collapses it — and the effect re-fire this harness does
+  // on every step() must NOT re-open it (auto-open is once per workspace).
   findAll(tree, byClass('dsh-tools-scGroupHeadMain'))[0].props.onClick();
   await settle();
   await step();
-  check('clicking the group head expands it', findAll(tree, byClass('dsh-tools-scFiles')).length === 1);
+  check('clicking the group head collapses it', findAll(tree, byClass('dsh-tools-scFiles')).length === 0);
+  findAll(tree, byClass('dsh-tools-scGroupHeadMain'))[0].props.onClick();
+  await settle();
+  await step();
+  check('clicking again expands it', findAll(tree, byClass('dsh-tools-scFiles')).length === 1);
   const files = findAll(tree, byClass('dsh-tools-scFile'));
   check('three file rows', files.length === 3);
   const badges = findAll(tree, byClass('dsh-tools-scBadge')).map((b) => b.children[0]).sort().join(',');
@@ -579,6 +595,51 @@ const runEffects = async () => {
   tree = render();
   check('batch pull swept the repo', calls.filter((c) => c.method === 'sc.run').length === pullsBefore + 1);
   check('batch summary note', findAll(tree, byClass('dsh-tools-scBatchNote'))[0]?.children[0] === '代码已更新 1');
+
+  // 6d) v0.9.3 auto-open scope: a manual refresh keeps what the user opened/
+  //     closed; a main-view workspace switch starts fresh — only the first
+  //     repo of the NEW list is expanded, every other group collapsed.
+  const refreshBtn = () => findAll(tree, byClass('dsh-tools-scIconBtn')).find((b) => b.props.title === '刷新');
+  const headMain = () => findAll(tree, byClass('dsh-tools-scGroupHeadMain'))[0];
+  if (findAll(tree, byClass('dsh-tools-scFiles')).length > 0) headMain().props.onClick();
+  await settle(); await step();
+  check('precondition: group collapsed by the user', findAll(tree, byClass('dsh-tools-scFiles')).length === 0);
+  const reposBefore = calls.filter((c) => c.method === 'sc.repos').length;
+  check('title-row refresh button present', refreshBtn() !== undefined);
+  refreshBtn().props.onClick();
+  await settle(); await settle(); await settle();
+  tree = render();
+  check('manual refresh rescans', calls.filter((c) => c.method === 'sc.repos').length === reposBefore + 1);
+  check('manual refresh keeps the group collapsed (no re-open)',
+    findAll(tree, byClass('dsh-tools-scFiles')).length === 0 && openChevs(tree).length === 0);
+  // Workspace switch: another main-view cwd, and the new list has two repos.
+  const reposStub = stubs['sc.repos'];
+  stubs['sc.repos'] = () => ({ ok: true, value: { roots: [], repos: [
+    { id: 'C:/t/repo-a', name: 'repo-a', path: 'C:/t/repo-a' },
+    { id: 'C:/t/repo-b', name: 'repo-b', path: 'C:/t/repo-b' },
+  ], truncated: false } });
+  fakeSessionsSnapshot = { byId: {
+    s1: { id: 's1', cwd: 'D:/Workspace/personal/other', retainedBy: { mainView: 2 } },
+    s2: fakeSessionsSnapshot.byId.s2,
+  } };
+  const reposBeforeSwitch = calls.filter((c) => c.method === 'sc.repos').length;
+  sessionsChanged();
+  await settle(); await step(); await settle();
+  tree = render();
+  const lastRepos = calls.filter((c) => c.method === 'sc.repos').at(-1);
+  check('workspace switch rescans the new root',
+    calls.filter((c) => c.method === 'sc.repos').length === reposBeforeSwitch + 1
+    && lastRepos?.payload?.roots?.[0] === 'D:/Workspace/personal/other');
+  const groupNames = () => findAll(tree, byClass('dsh-tools-scGroup'))
+    .map((g) => findAll(g, byClass('dsh-tools-scRepoName'))[0]?.children[0]);
+  check('two groups listed after the switch', groupNames().join(',') === 'repo-a,repo-b');
+  const openNames = findAll(tree, byClass('dsh-tools-scGroup'))
+    .filter((g) => openChevs(g).length > 0)
+    .map((g) => findAll(g, byClass('dsh-tools-scRepoName'))[0]?.children[0]);
+  check('workspace switch opens only the first repo of the new list', openNames.join(',') === 'repo-a');
+  check('second repo stays collapsed', findAll(tree, byClass('dsh-tools-scFiles')).length === 1);
+  // Put the fixture back (later sections render other components).
+  stubs['sc.repos'] = reposStub;
 
   // 7) quick phrases: hidden overlay host injects an in-card row above the
   //    draft editor; pills build from the store and click inserts at the caret

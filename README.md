@@ -25,7 +25,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 
 With HMR enabled the new version goes live without restarting the app; press F5
 once so the page loads the new client code. Every release is tagged
-(`v0.9.2`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.9.3`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -94,8 +94,10 @@ the right sidebar pane:
   skipping `node_modules`/build directories. Switching the main-view
   session/workspace rescans automatically, and the empty state lists the
   roots that were actually scanned.
-- Repository groups start **collapsed** (only the repo name, branch and change
-  count are shown); click a group header to expand its file list.
+- The **first repository group opens expanded** when the panel opens or the
+  main-view workspace switches; every other group starts **collapsed** (only
+  the repo name, branch and change count are shown). Click a group header to
+  toggle its file list — a refresh keeps the groups as you left them.
 - Changes are grouped per repository with branch name and count; each file row
   shows a status badge — **A**dded (green), **M**odified (blue), **D**eleted
   (red), **R**enamed (amber, with original path) — plus staged indication.
@@ -282,6 +284,16 @@ model), and subagent sessions are skipped. Switch it off in Tools settings with
   handling with a stale editor selection, which could *append* the recalled
   text to the previous one (duplicated text) and left ↑/↓ stuck;
   `execCommand` is now only the fallback when no composer slot is mounted.
+- First repository opens expanded (v0.9.3): the Source Control panel's
+  mount / workspace-switch effect runs `loadAll({ autoExpand: true })`, which
+  replaces the `expanded` map with `{ [repos[0].id]: true }` once the scan
+  returns (an empty scan leaves everything collapsed); every other group
+  stays collapsed. The refresh buttons keep calling `loadAll()` without the
+  flag, so a rescan keeps whatever the user opened or closed. The effect is
+  guarded by a `useRef` holding the last auto-opened workspace cwd: a re-run
+  with an unchanged cwd (StrictMode double-invoke, an HMR re-apply) does not
+  re-open a group the user has since collapsed, while a new cwd resets the
+  map and opens the first repo of the new list.
 
 ## Verify / debug
 

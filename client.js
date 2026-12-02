@@ -2603,7 +2603,7 @@ window.__ModuleLoader__.load({
             const [reposError, setReposError] = React.useState('');
             const [rootsHint, setRootsHint] = React.useState([]); // roots actually scanned
             const [statusMap, setStatusMap] = React.useState({}); // repo.id -> {branch,files,truncated,error}
-            const [expanded, setExpanded] = React.useState({});     // repo.id -> true (default all collapsed)
+            const [expanded, setExpanded] = React.useState({});     // repo.id -> true; a fresh open seeds only the first repo (loadAll autoExpand)
             const [selected, setSelected] = React.useState({});   // repo.id -> Set<path>
             const [diffKey, setDiffKey] = React.useState(null);   // `${id}\u0001${path}`
             const [diffState, setDiffState] = React.useState({});
@@ -2611,7 +2611,11 @@ window.__ModuleLoader__.load({
             const [busy, setBusy] = React.useState({});           // repo.id -> {op,error,note}
             const [diffStyle, setDiffStyle] = React.useState(readDiffStyle); // 'unified' | 'split' (v0.7.9)
 
-            const loadAll = React.useCallback(async () => {
+            // opts.autoExpand (v0.9.3): a fresh open — mount or main-view
+            // workspace switch — starts with the FIRST repository expanded and
+            // every other group collapsed. The title-row refresh button passes
+            // nothing, so a rescan keeps whatever the user opened/closed.
+            const loadAll = React.useCallback(async (opts) => {
               setRepos(null);
               setReposError('');
               setBatchNote('');
@@ -2639,6 +2643,11 @@ window.__ModuleLoader__.load({
               const list = Array.isArray(result.value?.repos) ? result.value.repos : [];
               setRootsHint(Array.isArray(result.value?.roots) ? result.value.roots : []);
               setRepos(list);
+              if (opts?.autoExpand === true) {
+                // Replaces the map wholesale: ids from the previous workspace
+                // are dropped along with it.
+                setExpanded(list.length > 0 ? { [list[0].id]: true } : {});
+              }
               const next = {};
               await Promise.all(list.map(async (repo) => {
                 next[repo.id] = { branch: '', files: [], truncated: false, loading: true };
@@ -2667,7 +2676,16 @@ window.__ModuleLoader__.load({
               ? React.useSyncExternalStore(subscribeSessions, sessionsSnapshot, sessionsSnapshot)
               : null;
             const mainViewCwd = React.useMemo(() => scClientRoots()[0] ?? '', [sessionsStore]);
-            React.useEffect(() => { void loadAll(); }, [loadAll, mainViewCwd]);
+            // v0.9.3: the fresh open described above expands the first repo.
+            // Guarded once per workspace: React may re-run this effect with the
+            // same cwd (StrictMode double-invoke, a hot re-apply) and that must
+            // not re-open a group the user has since closed.
+            const autoOpenedForRef = React.useRef(null);
+            React.useEffect(() => {
+              if (autoOpenedForRef.current === mainViewCwd) return;
+              autoOpenedForRef.current = mainViewCwd;
+              void loadAll({ autoExpand: true });
+            }, [loadAll, mainViewCwd]);
 
             const refreshRepo = async (repo) => {
               try {
@@ -3064,8 +3082,11 @@ window.__ModuleLoader__.load({
 
             const repoGroups = (repos ?? []).map((repo) => {
               const st = statusMap[repo.id] ?? { branch: '', files: [], truncated: false, loading: true };
-              // Default collapsed: only repos the user explicitly expanded are
-              // open (user request 2026-11-23: "默认所有栏目关闭状态").
+              // Collapsed by default; the one automatic exception is the first
+              // repo right after the panel opens or the workspace switches
+              // (v0.9.3, user request 2026-12-02: "打开资源控制时，默认将第一个
+              // 项目展开"). After that only repos the user expanded are open
+              // (user request 2026-11-23: "默认所有栏目关闭状态").
               const isOpen = expanded[repo.id] === true;
               const sel = selectedSet(repo.id);
               const busyState = busy[repo.id] ?? { op: null, error: '', note: '' };
