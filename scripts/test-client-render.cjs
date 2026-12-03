@@ -214,6 +214,7 @@ const react = new MiniReact(schedule);
 const calls = [];
 let lastRunKind = 'pull';
 let procPollCount = 0;
+const stTerminals = [];   // v0.10.0 shared terminals the stubs serve
 const stubs = {
   'settings.get': () => ({ ok: true, value: { settings: {
     features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true },
@@ -269,6 +270,30 @@ const stubs = {
   'sc.procInput': () => ({ ok: true, value: {} }),
   'sc.procKill': () => ({ ok: true, value: {} }),
   'sc.rebaseAbort': () => ({ ok: true, value: { repo: 'C:/t/repo-a', output: '' } }),
+  // v0.10.0 shared terminals: a two-terminal list, a transcript with one
+  // AI-attributed row, and a send that only echoes the payload.
+  'st.list': () => ({ ok: true, value: { max: 8, available: true, terminals: stTerminals } }),
+  'st.create': (payload) => {
+    const id = `T${stTerminals.length + 1}`;
+    stTerminals.push({ id, name: payload?.name || id, cwd: payload?.cwd || 'C:/Users/u', state: 'running', exitCode: null, cols: 200, rows: 40, startLine: 0, endLine: 3 });
+    return { ok: true, value: { terminal: stTerminals[stTerminals.length - 1] } };
+  },
+  'st.read': (payload) => {
+    // The console polls forever in the browser; the sandbox runs setTimeout as
+    // a microtask, so end the chain after the first full read with an error
+    // (which also exercises the error note) instead of starving the event loop.
+    if (payload?.sinceLine !== undefined) return { ok: false, error: { code: 'st-not-found', message: 'terminal gone' } };
+    return {
+      ok: true, value: {
+        terminal: { id: payload?.id, name: payload?.id, cwd: 'C:/Users/u', state: 'running', exitCode: null, cols: 200, rows: 40, startLine: 0, endLine: 3 },
+        from: 0,
+        toLine: 3,
+        lines: ['PS D:\\proj> ', '[AI 1a2b3c4d] pnpm dev', 'ready on http://localhost:3000'],
+        truncated: false,
+      },
+    };
+  },
+  'st.send': (payload) => ({ ok: true, value: { id: payload?.id } }),
   'usage.today': () => ({ ok: true, value: {
     timeZone: 'Asia/Shanghai',
     today: { day: '2026-11-23', isToday: true, inputTokens: 180_000, outputTokens: 42_000, cacheReadTokens: 980_000, cacheWriteTokens: 32_500, requests: 17, total: 1_234_500 },
@@ -976,9 +1001,92 @@ const runEffects = async () => {
     check('window slot holds the newest Tab instance', typeof sandbox.window.__dshToolsGhostKeyDispose === 'function');
   }
 
-  // 9) dispose unregisters the type
+  // 9) shared terminals (v0.10.0): second sidebarRightTabs fiber → guide
+  //    entry order 6; pane lists terminals, "New" opens a console, the
+  //    transcript rows render (AI row highlighted), Enter sends as the user.
+  {
+    const stTabsFiber = fibers.filter((f) => f.names.includes('sidebarRightTabs'))[1];
+    check('shared terminal tabs fiber requested', stTabsFiber !== undefined);
+    stTabsFiber.cb({ sidebarRightTabs: fakeTabs });
+    // registerStUi captures `sessions` right before its `sidebarRightTabs`
+    // fiber (default cwd for new terminals): hand it the same store the
+    // source-control panel got.
+    const stSessionsFiber = fibers[fibers.indexOf(stTabsFiber) - 1];
+    check('shared terminal sessions fiber requested', stSessionsFiber?.names?.includes('sessions') === true);
+    stSessionsFiber.cb({ sessions: { list: {
+      getSnapshot: () => fakeSessionsSnapshot,
+      subscribe: () => () => {},
+    } } });
+    const stDef = fakeTabs.defs.find((d) => d.id === 'dsh-tools-st');
+    check('shared terminal type registered', stDef !== undefined && stDef.kind === 'dsh-tools-st');
+    check('shared terminal guide entry shape', stDef?.guide?.[0]?.id === 'st' && stDef.guide[0].order === 6
+      && typeof stDef.guide[0].title === 'function' && typeof stDef.guide[0].icon === 'function');
+    const stPane = registrations.find((r) => r.slot === 'sidebar.right.pane.tab' && r.key === 'dsh-tools-st');
+    check('shared terminal pane body registered', stPane !== undefined);
+    const stRender = () => materialize(react, react.createElement(stPane.render, {}), '', []);
+    const stListBefore = calls.filter((c) => c.method === 'st.list').length;
+    let stTree = stRender(); await runEffects(); stTree = stRender();
+    check('pane lists terminals on mount', calls.filter((c) => c.method === 'st.list').length > stListBefore);
+    check('empty state shows title and hint',
+      findAll(stTree, (n) => n.children[0] === '还没有共享终端')[0] !== undefined
+      && findAll(stTree, (n) => n.children[0] === '点右上角「+」新建一个，或让任意会话的 AI 调用 shared_terminal_open。')[0] !== undefined);
+    check('empty state has an icon, not an emoji glyph', findAll(stTree, (n) => n.type === 'svg' && n.props['aria-hidden'] === 'true').length >= 2
+      && !/[\u{1F300}-\u{1FAFF}]/u.test(JSON.stringify(stTree)));
+    const stNewBtn = findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '新建终端')[0];
+    check('new terminal (+) button present', stNewBtn !== undefined);
+    check('no sheet before + is pressed', findAll(stTree, (n) => n.props.role === 'dialog')[0] === undefined);
+    stNewBtn.props.onClick(); stTree = stRender();
+    const stSheet = findAll(stTree, (n) => n.props.role === 'dialog')[0];
+    check('+ opens the new-terminal sheet', stSheet !== undefined);
+    const stNameInput = findAll(stSheet, (n) => n.type === 'input' && n.props.placeholder === '名称')[0];
+    check('sheet has the name field', stNameInput !== undefined);
+    stNameInput.props.onChange({ target: { value: 'aicx-dev' } }); stTree = stRender();
+    const stCreateBtn = findAll(stTree, (n) => n.type === 'button' && String(n.props.className).includes('dsh-tools-stBtnPri') && n.children[0] === '创建')[0];
+    check('sheet has the primary Create button', stCreateBtn !== undefined);
+    stCreateBtn.props.onClick(); await runEffects(); stTree = stRender(); await runEffects(); stTree = stRender();
+    const stCreate = calls.find((c) => c.method === 'st.create');
+    const stExpectedCwd = Object.values(fakeSessionsSnapshot.byId).find((row) => (row?.retainedBy?.mainView ?? 0) > 0)?.cwd;
+    check('st.create carries the typed name and main-view cwd',
+      stCreate?.payload?.name === 'aicx-dev' && stCreate?.payload?.cwd === stExpectedCwd,
+      JSON.stringify(stCreate?.payload) + ` expected cwd=${stExpectedCwd}`);
+    check('console opens for the new terminal', findAll(stTree, byClass('dsh-tools-stPre'))[0] !== undefined);
+    const stRead = calls.find((c) => c.method === 'st.read' && c.payload?.id === 'T1' && c.payload?.sinceLine === undefined);
+    check('console reads the transcript first', stRead !== undefined);
+    const stRows = findAll(stTree, (n) => n.type === 'div' && n.props['data-n'] !== undefined);
+    check('three transcript rows rendered in order', stRows.map((r) => r.children[0]).join('|') === 'PS D:\\proj> |[AI 1a2b3c4d] pnpm dev|ready on http://localhost:3000',
+      stRows.map((r) => r.children[0]).join('|'));
+    check('AI-attributed row highlighted', stRows.filter((r) => byClass('dsh-tools-stAi')(r)).length === 1);
+    const stInput = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '输入命令，回车发送到终端…')[0];
+    stInput.props.onChange({ target: { value: 'git status' } }); stTree = stRender();
+    const stInput2 = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '输入命令，回车发送到终端…')[0];
+    stInput2.props.onKeyDown({ key: 'Enter', preventDefault() {} }); await runEffects();
+    const stSend = calls.find((c) => c.method === 'st.send');
+    check('Enter sends the input as the user', stSend?.payload?.id === 'T1' && stSend.payload.input === 'git status' && stSend.payload.source === 'user',
+      JSON.stringify(stSend?.payload));
+    check('Ctrl+C button signals the terminal', findAll(stTree, (n) => n.type === 'button' && n.children[0] === 'Ctrl+C')[0] !== undefined);
+    check('status badge shows a word, not only a color',
+      findAll(stTree, (n) => n.props.role === 'status' && Array.isArray(n.children) && n.children.includes('运行中')).length === 1);
+    const stMore = findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '更多操作')[0];
+    check('overflow menu button present', stMore !== undefined);
+    stMore.props.onClick(); stTree = stRender(); await runEffects();
+    const stMenuLabels = findAll(stTree, (n) => n.props.role === 'menuitem').map((n) => n.children[1]);
+    check('overflow menu lists the four actions', stMenuLabels.join('|') === '弹出窗口|复制输出|清屏视图|关闭', stMenuLabels.join('|'));
+    check('destructive item is marked', findAll(stTree, (n) => n.props.role === 'menuitem' && String(n.props.className).includes('dsh-tools-stMenuDanger')).length === 1);
+    check('menu listens for outside press', (documentListeners.mousedown ?? []).length >= 1);
+    for (const fn of documentListeners.mousedown ?? []) fn({ target: null });
+    stTree = stRender();
+    check('outside press closes the menu', findAll(stTree, (n) => n.props.role === 'menuitem').length === 0);
+    const stBack = findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '返回')[0];
+    check('back button returns to the list', stBack !== undefined);
+    stBack.props.onClick(); stTree = stRender();
+    check('list shows the created terminal with cwd', findAll(stTree, (n) => n.children[0] === 'aicx-dev')[0] !== undefined
+      && findAll(stTree, (n) => n.children[0] === stExpectedCwd)[0] !== undefined);
+  }
+
+  // 10) dispose unregisters the type
   dispose();
   check('type disposed on unload', fakeTabs.disposed[0]?.gone === true);
+  check('shared terminal type disposed on unload', fakeTabs.disposed.find((h) => h.def?.id === 'dsh-tools-st')?.gone === true);
   check('late cleanup of the old instance leaves the newer history instance alive', typeof sandbox.window.__dshToolsHistoryNav === 'function');
 
   console.log(process.exitCode === 1 ? 'CLIENT RENDER TEST FAILED' : 'CLIENT RENDER TEST PASS');

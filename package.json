@@ -1,7 +1,7 @@
 {
   "name": "dsh-tools",
-  "version": "0.9.3",
-  "description": "Desktop utilities for DeepSeek Harness: reload plugins / restart, Generate & Optimize, input history, Source Control panel, quick phrases, today's token usage, and an auto suggested reply (grey ghost text, Tab accepts) after each AI turn.",
+  "version": "0.10.0",
+  "description": "Desktop utilities for DeepSeek Harness: reload plugins / restart, Generate & Optimize, input history, Source Control panel, shared terminals (Host-level PTYs every session's AI can read and drive), quick phrases, today's token usage, and an auto suggested reply (grey ghost text, Tab accepts) after each AI turn.",
   "author": "NecroDriver",
   "license": "MIT",
   "type": "module",
@@ -31,7 +31,7 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "test": "node scripts/smoke.mjs && node scripts/test-auto-suggest.mjs && node scripts/test-usage.mjs && node scripts/test-history-cleanup.mjs && node scripts/test-two-stage.cjs && node scripts/test-sc.mjs && node scripts/test-sidebar-auto-open.cjs && node scripts/test-client-render.cjs && node scripts/test-matrix.cjs"
+    "test": "node scripts/smoke.mjs && node scripts/test-auto-suggest.mjs && node scripts/test-usage.mjs && node scripts/test-history-cleanup.mjs && node scripts/test-two-stage.cjs && node scripts/test-sc.mjs && node scripts/test-st.mjs && node scripts/test-sidebar-auto-open.cjs && node scripts/test-client-render.cjs && node scripts/test-matrix.cjs"
   },
   "dsh": {
     "bundle": {

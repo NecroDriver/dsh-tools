@@ -25,11 +25,13 @@ window.__ModuleLoader__.load({
         restart: '重启 DSH',
         restartHint: '⚠ 点击立即重启，正在运行的任务将会中断',
         reload: '重载插件',
-        reloadHint: '热重载已安装的插件代码，不打断会话',
+        reloadHint: '重载插件后端代码并热替换界面（相当于刷新页面），不打断会话',
         reloadBusy: '正在重载…',
         reloadDone: '已重载',
-        reloadDoneHint: '界面代码刷新（F5）后完全生效',
-        reloadUnknown: '已触发，但未确认版本变化；详见日志或重启',
+        reloadDoneHint: '界面马上重新挂载，最新代码即刻生效；会话和共享终端不受影响',
+        reloadNoHot: '此 Host 不支持界面热替换，即将刷新整个界面…',
+        reloadFallback: '热替换没有生效，即将刷新整个界面…',
+        reloadUnknown: '已触发，但未确认结果；若界面没有变化，请重启 DSH',
         actionFailed: '操作失败',
         scheduling: '正在安排重启…',
         restarting: '正在重启，请稍候…',
@@ -140,6 +142,45 @@ window.__ModuleLoader__.load({
         scRevertRestored: '还原',
         scRevertDeleted: '删除',
         fSc: '开始页「资源控制」入口',
+        st: '共享终端',
+        stGuideDesc: 'Host 级共享终端：任意会话的 AI 与你在页面里看到同一份输出，不用反复启动或手抄日志',
+        fSt: '右侧栏「共享终端」页签',
+        stNew: '新建终端',
+        stNewHint: '打开一个新的终端，任意会话的 AI 和你都能看到它的输出',
+        stCreate: '创建',
+        stCancel: '取消',
+        stName: '名称',
+        stCwd: '目录',
+        stAll: '全部终端',
+        stMaxed: '已达上限（8 个）。关闭一个后再新建。',
+        stEmptyTitle: '还没有共享终端',
+        stEmpty: '点右上角「+」新建一个，或让任意会话的 AI 调用 shared_terminal_open。',
+        stUnavailable: '当前 Host 未提供终端能力（subprocess 服务不可用）。',
+        stRunning: '运行中',
+        stExited: '已退出',
+        stExit: '退出',
+        stClose: '关闭',
+        stCloseConfirm: '关闭并结束这个终端里的进程？',
+        stRename: '重命名',
+        stPopup: '弹出窗口',
+        stMore: '更多操作',
+        stLatest: '回到最新',
+        stInterrupt: 'Ctrl+C',
+        stInterruptHint: '发送 Ctrl+C 中断当前命令',
+        stInputPlaceholder: '输入命令，回车发送到终端…',
+        stSend: '发送',
+        stClearView: '清屏视图',
+        stCopy: '复制输出',
+        stCopied: '已复制',
+        stCopyEmpty: '没有可复制的输出',
+        stFailed: '操作失败',
+        stLines: '行',
+        stAiHint: '任意会话的 AI 都能操作这些终端：',
+        stPopupTitle: '共享终端',
+        stBack: '返回',
+        stBackApp: '返回应用',
+        stCols: '宽度',
+        stRows: '高度',
         phrasesTitle: '常用语',
         phrasesIntro: '悬浮在输入框上方的快捷短语，点击即插入到光标处（最多 5 条）。',
         phrasesChipTitle: '点击插入到输入框光标处',
@@ -180,11 +221,13 @@ window.__ModuleLoader__.load({
         restart: 'Restart DSH',
         restartHint: '⚠ Restarts immediately; running tasks will be interrupted',
         reload: 'Reload plugins',
-        reloadHint: 'Hot-reload installed plugin code; sessions keep running',
+        reloadHint: 'Reload plugin code on the Host and remount this UI (like a page refresh); sessions keep running',
         reloadBusy: 'Reloading…',
         reloadDone: 'Reloaded',
-        reloadDoneHint: 'Refresh (F5) to pick up UI changes',
-        reloadUnknown: 'Triggered, but no version change confirmed; check the log or restart',
+        reloadDoneHint: 'The UI remounts now with the latest code; sessions and shared terminals are unaffected',
+        reloadNoHot: 'This Host cannot hot-swap the UI; refreshing the whole page…',
+        reloadFallback: 'The hot swap never arrived; refreshing the whole page…',
+        reloadUnknown: 'Triggered, but the result is unconfirmed; if nothing changes, restart DSH',
         actionFailed: 'Action failed',
         scheduling: 'Scheduling restart…',
         restarting: 'Restarting…',
@@ -295,6 +338,45 @@ window.__ModuleLoader__.load({
         scRevertRestored: 'restored',
         scRevertDeleted: 'deleted',
         fSc: '"Start" page Source Control entry',
+        st: 'Shared terminals',
+        stGuideDesc: 'Host-level terminals every session (and you) watch together — no re-launching, no pasting logs by hand',
+        fSt: '"Shared terminals" tab in the right sidebar',
+        stNew: 'New terminal',
+        stNewHint: 'Open a new terminal that every session (and you) can watch',
+        stCreate: 'Create',
+        stCancel: 'Cancel',
+        stName: 'Name',
+        stCwd: 'Directory',
+        stAll: 'All terminals',
+        stMaxed: 'Limit reached (8). Close one before opening another.',
+        stEmptyTitle: 'No shared terminals yet',
+        stEmpty: 'Tap "+" in the top-right corner, or ask the AI in any session to call shared_terminal_open.',
+        stUnavailable: 'This Host does not provide terminals (subprocess service unavailable).',
+        stRunning: 'running',
+        stExited: 'exited',
+        stExit: 'exit',
+        stClose: 'Close',
+        stCloseConfirm: 'Close this terminal and end its process?',
+        stRename: 'Rename',
+        stPopup: 'Pop out',
+        stMore: 'More actions',
+        stLatest: 'Jump to latest',
+        stInterrupt: 'Ctrl+C',
+        stInterruptHint: 'Send Ctrl+C to interrupt the running command',
+        stInputPlaceholder: 'Type a command, Enter sends it to the terminal…',
+        stSend: 'Send',
+        stClearView: 'Clear view',
+        stCopy: 'Copy output',
+        stCopied: 'Copied',
+        stCopyEmpty: 'Nothing to copy',
+        stFailed: 'Operation failed',
+        stLines: 'lines',
+        stAiHint: 'The AI in any session can drive these terminals:',
+        stPopupTitle: 'Shared terminal',
+        stBack: 'Back',
+        stBackApp: 'Back to app',
+        stCols: 'cols',
+        stRows: 'rows',
         phrasesTitle: 'Quick phrases',
         phrasesIntro: 'Phrases floating above the composer; click one to insert it at the caret (max 5).',
         phrasesChipTitle: 'Insert into the composer at the caret',
@@ -341,6 +423,7 @@ window.__ModuleLoader__.load({
       optimize: true,
       history: true,
       sc: true,
+      st: true,
       phrases: true,
       usage: true,
       openSidebar: true,
@@ -373,6 +456,8 @@ window.__ModuleLoader__.load({
     // Set by registerScUi: re-evaluates the sidebarRightTabs type registration
     // against featureFlags.sc when settings change.
     let scFlagsHook = null;
+    // Set by registerStUi: same hook for the shared-terminal tab.
+    let stFlagsHook = null;
 
     // Quick-phrase store: shared by the composer bar and the settings editor,
     // so saving in ToolsPanel updates every mounted bar immediately.
@@ -2107,6 +2192,7 @@ window.__ModuleLoader__.load({
             ['autoSuggest', 'fAutoSuggest'],
             ['history', 'fHistory'],
             ['sc', 'fSc'],
+            ['st', 'fSt'],
             ['usage', 'fUsage'],
             ['openSidebar', 'fOpenSidebar'],
             ['phrases', 'fPhrases'],
@@ -2365,6 +2451,767 @@ window.__ModuleLoader__.load({
             return ctx.effect(effectBody, 'dsh-tools: settings panel');
           }
           return effectBody();
+        };
+
+        // ---- shared terminals (right sidebar tab + pop-out window) ----
+        // The PTYs are owned by the Host (index.js st.*) and outlive every
+        // session. This UI only streams them through st.read (sinceLine
+        // cursor) and types into them through st.send. The transcript is
+        // plain text the Host already stripped of ANSI escapes, so a <pre>
+        // is all the rendering we need — no xterm dependency.
+        // Visual language: iOS-style grouped lists and sheets on top of the
+        // app's semantic color aliases (light/dark adaptive), one Lucide-style
+        // outline icon family, 10/12/16px radii, 150-300ms ease-out motion.
+        const ST_TAB_TYPE_ID = 'dsh-tools-st';
+        const ST_POPUP_QUERY = 'dsh-tools-st';
+        const ST_POPUP_HASH = /^#dsh-tools-st=(T\d+)$/;
+        const ST_POLL_MS = 500;
+        const ST_POLL_EXITED_MS = 2000;
+        const ST_VIEW_LINES = 2000;
+
+        function ensureStStyles() {
+          if (typeof document === 'undefined' || document.getElementById('dsh-tools-st-styles')) return;
+          const style = document.createElement('style');
+          style.id = 'dsh-tools-st-styles';
+          style.textContent = [
+            // Tokens: DSH semantic aliases with iOS-like fallbacks, so the
+            // panel follows the app's light/dark theme instead of hard-coding.
+            '.dsh-tools-st{--st-bg:var(--dsw-alias-bg-base,#f2f2f7);--st-surface:var(--dsw-alias-bg-layer-1,#fff);--st-surface2:var(--dsw-alias-bg-layer-2,#f2f2f7);--st-label:var(--dsw-alias-label-primary,#1c1c1e);--st-label2:var(--dsw-alias-label-secondary,#636366);--st-label3:var(--dsw-alias-label-tertiary,#8e8e93);--st-sep:var(--dsw-alias-border-l1,rgba(60,60,67,.18));--st-fill:var(--dsw-alias-interactive-bg-hover,rgba(118,118,128,.12));--st-accent:#007aff;--st-ok:#34c759;--st-err:#ff3b30;--st-mono:var(--dsw-alias-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--st-bg);color:var(--st-label);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;}',
+            // Dark surface (set by stApplyTheme): iOS dark-mode system colours.
+            '.dsh-tools-st.dsh-tools-stDark{--st-accent:#0a84ff;--st-ok:#30d158;--st-err:#ff453a;}',
+            '.dsh-tools-st *{box-sizing:border-box;}',
+            '.dsh-tools-st button{font:inherit;margin:0;}',
+            '.dsh-tools-st :focus-visible{outline:2px solid var(--st-accent);outline-offset:2px;}',
+            '.dsh-tools-st :focus:not(:focus-visible){outline:none;}',
+            // Filled controls always carry white glyphs, whatever a host stylesheet does to `button`.
+            '.dsh-tools-st .dsh-tools-stBtnPri,.dsh-tools-st .dsh-tools-stIconBtnPri,.dsh-tools-st .dsh-tools-stSend{color:#fff;}',
+            // Large-title nav bar (list view)
+            '.dsh-tools-stNav{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:16px 16px 6px;}',
+            '.dsh-tools-stNavTitle{font-size:22px;font-weight:700;letter-spacing:-.01em;line-height:1.2;}',
+            '.dsh-tools-stNavSub{margin-top:2px;font-size:11px;color:var(--st-label3);}',
+            '.dsh-tools-stScroll{flex:1;min-height:0;overflow:auto;padding-bottom:12px;}',
+            // Circular icon buttons (28px in the sidebar, 40px in the pop-out)
+            '.dsh-tools-stIconBtn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:var(--st-fill);color:var(--st-accent);cursor:pointer;transition:background .15s ease-out,filter .15s ease-out,transform .1s ease-out;}',
+            '.dsh-tools-stIconBtn:not(.dsh-tools-stIconBtnPri):not(:disabled):hover{background:var(--st-surface2);filter:brightness(.96);}',
+            '.dsh-tools-stIconBtn:not(:disabled):active{transform:scale(.92);}',
+            '.dsh-tools-stIconBtnPri{background:var(--st-accent);color:#fff;}',
+            '.dsh-tools-stIconBtnPri:not(:disabled):hover{filter:brightness(1.08);}',
+            '.dsh-tools-stIconBtnPlain{background:transparent;color:var(--st-label2);}',
+            '.dsh-tools-stIconBtnPlain:not(:disabled):hover{background:var(--st-fill);filter:none;color:var(--st-label);}',
+            '.dsh-tools-stIconBtn:disabled{opacity:.35;cursor:default;}',
+            '.dsh-tools-stItemClose{color:var(--st-label3);}',
+            '.dsh-tools-stItemClose:not(:disabled):hover{background:var(--st-fill);color:var(--st-err);}',
+            // Text buttons
+            '.dsh-tools-stBtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:0 14px;border:0;border-radius:10px;background:var(--st-fill);color:var(--st-label);font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s ease-out,filter .15s ease-out,transform .1s ease-out,opacity .15s ease-out;}',
+            '.dsh-tools-stBtn:not(:disabled):hover{filter:brightness(.95);}',
+            '.dsh-tools-stBtn:not(:disabled):active{transform:scale(.97);}',
+            '.dsh-tools-stBtn:disabled{opacity:.4;cursor:default;}',
+            '.dsh-tools-stBtnPri{background:var(--st-accent);color:#fff;}',
+            '.dsh-tools-stBtnPri:not(:disabled):hover{filter:brightness(1.08);}',
+            '.dsh-tools-stBtnGhost{background:transparent;color:var(--st-accent);}',
+            '.dsh-tools-stBtnGhost:not(:disabled):hover{background:var(--st-fill);filter:none;}',
+            '.dsh-tools-stBtnDanger{background:var(--st-fill);color:var(--st-err);}',
+            '.dsh-tools-stBtnSm{min-height:26px;padding:0 10px;font-size:12px;}',
+            // Inset grouped list
+            '.dsh-tools-stSection{padding:12px 20px 6px;font-size:11px;font-weight:500;color:var(--st-label3);}',
+            '.dsh-tools-stGroup{margin:0 12px;background:var(--st-surface);border:1px solid var(--st-sep);border-radius:12px;overflow:hidden;}',
+            '.dsh-tools-stItem{position:relative;display:flex;align-items:center;gap:10px;padding:10px 8px 10px 14px;cursor:pointer;transition:background .15s ease-out;}',
+            '.dsh-tools-stItem:hover{background:var(--st-fill);}',
+            '.dsh-tools-stItem + .dsh-tools-stItem::before{content:"";position:absolute;left:34px;right:0;top:0;border-top:1px solid var(--st-sep);}',
+            '.dsh-tools-stDot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--st-label3);}',
+            '.dsh-tools-stDotRun{background:var(--st-ok);box-shadow:0 0 0 3px rgba(52,199,89,.18);animation:dshToolsStPulse 1.8s ease-in-out infinite;}',
+            '@keyframes dshToolsStPulse{0%,100%{box-shadow:0 0 0 3px rgba(52,199,89,.18);}50%{box-shadow:0 0 0 6px rgba(52,199,89,.04);}}',
+            '@media (prefers-reduced-motion:reduce){.dsh-tools-stDotRun{animation:none;}.dsh-tools-st *{transition:none!important;}}',
+            '.dsh-tools-stItemMain{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;}',
+            '.dsh-tools-stItemName{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+            '.dsh-tools-stItemMeta{font-family:var(--st-mono);font-size:11px;color:var(--st-label2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+            // Loading skeleton / empty state / hint / error banner
+            '.dsh-tools-stSkel{height:44px;margin:0 12px 8px;border-radius:12px;background:linear-gradient(90deg,var(--st-fill) 25%,transparent 50%,var(--st-fill) 75%);background-size:200% 100%;animation:dshToolsStShimmer 1.2s linear infinite;}',
+            '@keyframes dshToolsStShimmer{from{background-position:200% 0;}to{background-position:-200% 0;}}',
+            '.dsh-tools-stEmpty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:36px 24px 28px;text-align:center;color:var(--st-label2);}',
+            '.dsh-tools-stEmptyIcon{display:flex;align-items:center;justify-content:center;width:56px;height:56px;margin-bottom:4px;border-radius:18px;background:var(--st-fill);color:var(--st-accent);}',
+            '.dsh-tools-stEmptyTitle{font-size:15px;font-weight:600;color:var(--st-label);}',
+            '.dsh-tools-stEmptyText{max-width:260px;font-size:12px;line-height:1.6;}',
+            '.dsh-tools-stHint{margin:12px 12px 0;padding:10px 12px;border-radius:12px;background:var(--st-surface);border:1px solid var(--st-sep);font-size:11px;line-height:1.6;color:var(--st-label2);}',
+            '.dsh-tools-stHint code{font-family:var(--st-mono);font-size:11px;padding:1px 4px;border-radius:4px;background:var(--st-fill);color:var(--st-label);}',
+            '.dsh-tools-stBanner{margin:12px 12px 0;padding:9px 12px;border-radius:12px;background:rgba(255,59,48,.1);color:var(--st-err);font-size:12px;line-height:1.5;}',
+            // Sheet ("New terminal" alert with a text field)
+            '.dsh-tools-stSheetWrap{position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.22);}',
+            '.dsh-tools-stSheet{width:100%;max-width:300px;padding:20px 16px 14px;border-radius:16px;background:var(--st-surface);box-shadow:0 20px 60px rgba(0,0,0,.28),0 0 0 1px var(--st-sep);text-align:center;}',
+            '.dsh-tools-stSheetTitle{font-size:16px;font-weight:600;}',
+            '.dsh-tools-stSheetText{margin:4px 0 12px;font-size:12px;line-height:1.5;color:var(--st-label2);}',
+            '.dsh-tools-stSheetCwd{display:block;margin-top:4px;font-family:var(--st-mono);font-size:11px;color:var(--st-label3);word-break:break-all;}',
+            '.dsh-tools-stSheetInput{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--st-sep);background:var(--st-surface2);color:var(--st-label);font:inherit;font-size:14px;text-align:center;}',
+            '.dsh-tools-stSheetInput:focus{outline:none;border-color:var(--st-accent);box-shadow:0 0 0 3px rgba(0,122,255,.2);}',
+            '.dsh-tools-stSheetBtns{display:flex;gap:8px;margin-top:14px;}',
+            '.dsh-tools-stSheetBtns .dsh-tools-stBtn{flex:1;}',
+            // Console: nav bar, transcript card, jump pill, composer, action row
+            '.dsh-tools-stNavBar{display:flex;align-items:center;gap:8px;padding:8px 10px 6px 8px;}',
+            '.dsh-tools-stNavBarMain{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;}',
+            '.dsh-tools-stNavBarTitle{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+            '.dsh-tools-stNavBarSub{font-family:var(--st-mono);font-size:11px;color:var(--st-label3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+            '.dsh-tools-stBadge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px 2px 6px;border-radius:999px;background:var(--st-fill);font-size:11px;font-weight:500;color:var(--st-label2);white-space:nowrap;}',
+            '.dsh-tools-stBadgeDot{width:7px;height:7px;border-radius:50%;background:var(--st-label3);}',
+            '.dsh-tools-stBadgeDotRun{background:var(--st-ok);}',
+            '.dsh-tools-stMenuAnchor{position:relative;display:flex;}',
+            '.dsh-tools-stMenu{position:absolute;top:32px;right:0;z-index:30;display:flex;flex-direction:column;gap:2px;min-width:168px;padding:4px;border-radius:12px;background:var(--st-surface);border:1px solid var(--st-sep);box-shadow:0 12px 32px rgba(0,0,0,.18);}',
+            '.dsh-tools-stMenuItem{display:flex;align-items:center;gap:8px;width:100%;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:var(--st-label);font-size:13px;text-align:left;cursor:pointer;}',
+            '.dsh-tools-stMenuItem:hover{background:var(--st-fill);}',
+            '.dsh-tools-stMenuItem svg{color:var(--st-label2);}',
+            '.dsh-tools-stMenuDanger{color:var(--st-err);}',
+            '.dsh-tools-stMenuDanger svg{color:var(--st-err);}',
+            '.dsh-tools-stBody{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;margin:0 10px;border-radius:12px;background:var(--st-surface);border:1px solid var(--st-sep);overflow:hidden;}',
+            '.dsh-tools-stPre{flex:1;min-height:0;overflow:auto;margin:0;padding:10px 0;font-family:var(--st-mono);font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-all;user-select:text;}',
+            '.dsh-tools-stPre div{min-height:1.55em;padding-right:12px;}',
+            '.dsh-tools-stPre div::before{content:attr(data-n);display:inline-block;width:44px;padding-right:10px;text-align:right;font-size:10.5px;color:var(--st-label3);opacity:.75;user-select:none;}',
+            '.dsh-tools-stAi{background:rgba(0,122,255,.08);box-shadow:inset 3px 0 0 var(--st-accent);}',
+            '.dsh-tools-stDark .dsh-tools-stAi{background:rgba(10,132,255,.18);}',
+            '.dsh-tools-stJump{position:absolute;right:14px;bottom:12px;z-index:5;display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:999px;border:1px solid var(--st-sep);background:var(--st-surface);color:var(--st-accent);font-size:12px;font-weight:500;box-shadow:0 6px 20px rgba(0,0,0,.12);cursor:pointer;}',
+            '.dsh-tools-stComposer{display:flex;align-items:center;gap:6px;margin:10px 10px 0;padding:5px 5px 5px 12px;border-radius:16px;background:var(--st-surface);border:1px solid var(--st-sep);transition:border-color .15s ease-out,box-shadow .15s ease-out;}',
+            '.dsh-tools-stComposer:focus-within{border-color:var(--st-accent);box-shadow:0 0 0 3px rgba(0,122,255,.18);}',
+            '.dsh-tools-stInput{flex:1;min-width:0;padding:6px 0;border:0;background:transparent;color:var(--st-label);font:inherit;font-size:13px;}',
+            '.dsh-tools-stInput:focus{outline:none;}',
+            '.dsh-tools-stInput::placeholder{color:var(--st-label3);}',
+            '.dsh-tools-stSend{width:30px;height:30px;}',
+            '.dsh-tools-stActions{display:flex;align-items:center;gap:8px;padding:8px 10px 10px;}',
+            '.dsh-tools-stNote{flex:1;min-width:0;font-size:11px;color:var(--st-label3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+            '.dsh-tools-stErr{color:var(--st-err);}',
+            // Pop-out window: full viewport, 40px targets
+            '.dsh-tools-stKiosk{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base,#f2f2f7);}',
+            '.dsh-tools-stKiosk .dsh-tools-st{flex:1;min-height:0;}',
+            '.dsh-tools-stKiosk .dsh-tools-stIconBtn{width:40px;height:40px;}',
+            '.dsh-tools-stKiosk .dsh-tools-stComposer{padding:8px 8px 8px 16px;border-radius:22px;}',
+            '.dsh-tools-stKiosk .dsh-tools-stInput{font-size:15px;padding:8px 0;}',
+            '.dsh-tools-stKiosk .dsh-tools-stSend{width:36px;height:36px;}',
+            '.dsh-tools-stKiosk .dsh-tools-stPre{font-size:13px;}',
+            '.dsh-tools-stHidden{display:none!important;}',
+          ].join('\n');
+          (document.head ?? document.documentElement).appendChild(style);
+        }
+
+        // The host theme's `--dsw-alias-*` variables are optional. A token whose
+        // alias is missing (or defined as an unusable chain) computes to
+        // transparent; it then falls back to the iOS default. A dark surface
+        // switches the system colours. Called with the mounted root element.
+        const ST_TOKEN_FALLBACKS = [
+          ['--st-bg', '#f2f2f7'], ['--st-surface', '#ffffff'], ['--st-surface2', '#f2f2f7'],
+          ['--st-label', '#1c1c1e'], ['--st-label2', '#636366'], ['--st-label3', '#8e8e93'],
+          ['--st-sep', 'rgba(60,60,67,.18)'], ['--st-fill', 'rgba(118,118,128,.12)'],
+        ];
+        function stParseColor(value) {
+          const m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/.exec(String(value || ''));
+          if (!m) return null;
+          return { r: Number(m[1]) / 255, g: Number(m[2]) / 255, b: Number(m[3]) / 255, a: m[4] === undefined ? 1 : Number(m[4]) };
+        }
+        function stLuminance(color) {
+          const f = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+          return 0.2126 * f(color.r) + 0.7152 * f(color.g) + 0.0722 * f(color.b);
+        }
+        function stApplyTheme(root) {
+          if (!root || typeof getComputedStyle !== 'function' || typeof document === 'undefined') return;
+          try {
+            const probe = document.createElement('span');
+            probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none;';
+            root.appendChild(probe);
+            const read = (token) => { probe.style.background = `var(${token})`; return stParseColor(getComputedStyle(probe).backgroundColor); };
+            for (const [token, fallback] of ST_TOKEN_FALLBACKS) {
+              const color = read(token);
+              if (!color || color.a === 0) root.style.setProperty(token, fallback);
+            }
+            const surface = read('--st-surface') || read('--st-bg');
+            const dark = !!surface && stLuminance(surface) < 0.4;
+            root.classList.toggle('dsh-tools-stDark', dark);
+            root.dataset.stTheme = dark ? 'dark' : 'light';
+            probe.remove();
+          } catch { /* no layout engine here: keep the light defaults */ }
+        }
+        const stThemeRef = (el) => { if (el) stApplyTheme(el); };
+
+        // Lucide-style outline icons: one stroke family, drawn as inline SVG
+        // (never emoji as structural UI glyphs).
+        const ST_ICON_PATHS = {
+          plus: ['M12 5v14', 'M5 12h14'],
+          back: ['M15 18l-6-6 6-6'],
+          close: ['M18 6L6 18', 'M6 6l12 12'],
+          more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+          send: ['M12 19V5', 'M5 12l7-7 7 7'],
+          copy: ['M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z', 'M16 5H6a1 1 0 0 0-1 1v10'],
+          popup: ['M14 4h6v6', 'M20 4l-9 9', 'M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5'],
+          clear: ['M20 20H8.7a1.5 1.5 0 0 1-1.1-.4L3.4 15.4a1.5 1.5 0 0 1 0-2.1l9.9-9.9a1.5 1.5 0 0 1 2.1 0l6.2 6.2a1.5 1.5 0 0 1 0 2.1L14.5 19', 'M8.5 8.5l7 7'],
+          terminal: ['M4 17l6-5-6-5', 'M12 19h8'],
+          down: ['M12 5v14', 'M19 12l-7 7-7-7'],
+        };
+        const stIconHtml = (name, size = 16) => {
+          const paths = (ST_ICON_PATHS[name] ?? []).map((d) => `<path d="${d}"/>`).join('');
+          return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths}</svg>`;
+        };
+        const StIcon = ({ name, size = 16, className }) => React.createElement('svg', {
+          className, width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+          stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round',
+          'aria-hidden': 'true', focusable: 'false',
+        }, ...(ST_ICON_PATHS[name] ?? []).map((d, i) => React.createElement('path', { key: i, d })));
+
+        const stPopupId = () => {
+          try {
+            const hash = ST_POPUP_HASH.exec(location.hash);
+            if (hash) return hash[1];
+            const query = new URLSearchParams(location.search).get(ST_POPUP_QUERY);
+            return /^T\d+$/.test(query ?? '') ? query : null;
+          } catch { return null; }
+        };
+        const stPopupUrl = (id) => {
+          try {
+            return location.origin + location.pathname + '?' + ST_POPUP_QUERY + '=' + encodeURIComponent(id);
+          } catch { return ''; }
+        };
+
+        const registerStUi = () => {
+          if (React === null || typeof ctx?.slots?.register !== 'function'
+            || typeof ctx.slots.inject !== 'function') {
+            return () => {};
+          }
+          ensureStStyles();
+          const disposers = [];
+          const fmtStError = (error, fallback) => {
+            if (typeof error?.message === 'string' && error.message !== '') {
+              const code = typeof error?.code === 'string' && error.code !== '' ? `[${error.code}] ` : '';
+              return code + error.message;
+            }
+            return fallback;
+          };
+          // Main-view session cwd → default directory for new terminals.
+          let sessionsService = null;
+          try {
+            const sessionsFiber = ctx.inject(['sessions'], (scope) => {
+              sessionsService = scope?.sessions ?? null;
+            });
+            if (sessionsFiber && typeof sessionsFiber.dispose === 'function') {
+              disposers.push(() => { try { sessionsFiber.dispose(); } catch { /* already disposed */ } });
+            }
+          } catch { /* sessions unavailable → default cwd is the home directory */ }
+          const stMainViewCwd = () => {
+            try {
+              const rows = Object.values(sessionsService?.list?.getSnapshot?.()?.byId ?? {});
+              const mainView = rows.find((row) => (row?.retainedBy?.mainView ?? 0) > 0
+                && typeof row?.cwd === 'string' && row.cwd.trim() !== '');
+              return mainView ? mainView.cwd.trim() : '';
+            } catch { return ''; }
+          };
+
+          // Append-only transcript kept as { n, text } rows so React can render
+          // stable keys; older rows fall off beyond ST_VIEW_LINES.
+          const stMergeRows = (prev, from, lines) => {
+            const next = prev.slice();
+            const last = next.length ? next[next.length - 1].n : -1;
+            const skip = from <= last ? last - from + 1 : 0;
+            for (let i = skip; i < lines.length; i++) next.push({ n: from + i, text: lines[i] });
+            return next.length > ST_VIEW_LINES ? next.slice(next.length - ST_VIEW_LINES) : next;
+          };
+          const stIsAiRow = (text) => /^\[AI [0-9a-f]{1,16}\] /.test(text);
+          const stExitLabel = (terminal) => terminal && terminal.exitCode !== null && terminal.exitCode !== undefined
+            ? ' ' + terminal.exitCode : '';
+          // Status is a colored dot AND a word — never color alone.
+          const StBadge = ({ terminal }) => {
+            const running = terminal?.state === 'running';
+            return React.createElement('span', { className: 'dsh-tools-stBadge', role: 'status' },
+              React.createElement('span', { className: 'dsh-tools-stBadgeDot' + (running ? ' dsh-tools-stBadgeDotRun' : '') }),
+              running ? t('stRunning') : t('stExited') + stExitLabel(terminal));
+          };
+
+          const StConsole = ({ id, onBack, onClosed }) => {
+            const [terminal, setTerminal] = React.useState(null);
+            const [rows, setRows] = React.useState([]);
+            const [input, setInput] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+            const [error, setError] = React.useState('');
+            const [notice, setNotice] = React.useState('');
+            const [follow, setFollow] = React.useState(true);
+            const [menuOpen, setMenuOpen] = React.useState(false);
+            const menuRef = React.useRef(null);
+            const sinceRef = React.useRef(null);
+            const preRef = React.useRef(null);
+            const noticeRef = React.useRef(null);
+            const idRef = React.useRef(id);
+            idRef.current = id;
+
+            React.useEffect(() => {
+              let alive = true;
+              let timer = null;
+              sinceRef.current = null;
+              setRows([]); setTerminal(null); setError(''); setNotice(''); setFollow(true);
+              const step = async () => {
+                const current = idRef.current;
+                const first = sinceRef.current === null;
+                let delay = ST_POLL_MS;
+                try {
+                  const r = await call('st.read', first
+                    ? { id: current }
+                    : { id: current, sinceLine: sinceRef.current });
+                  if (!alive || current !== idRef.current) return;
+                  if (r?.ok !== true) { setError(fmtStError(r?.error, t('stFailed'))); return; }
+                  const v = r.value ?? {};
+                  sinceRef.current = v.toLine;
+                  setTerminal(v.terminal ?? null);
+                  if (Array.isArray(v.lines) && v.lines.length) setRows((prev) => stMergeRows(prev, v.from, v.lines));
+                  if (v.terminal?.state !== 'running') delay = ST_POLL_EXITED_MS;
+                } catch (err) {
+                  if (!alive) return;
+                  setError(err?.message ?? String(err));
+                  delay = ST_POLL_EXITED_MS;
+                }
+                timer = setTimeout(step, delay);
+              };
+              step();
+              return () => { alive = false; if (timer) clearTimeout(timer); };
+            }, [id]);
+
+            React.useEffect(() => {
+              if (!follow || !preRef.current) return;
+              preRef.current.scrollTop = preRef.current.scrollHeight;
+            }, [rows, follow]);
+
+            React.useEffect(() => () => { if (noticeRef.current) clearTimeout(noticeRef.current); }, []);
+            React.useEffect(() => { setMenuOpen(false); }, [id]);
+            // The overflow menu closes on outside press or Escape.
+            React.useEffect(() => {
+              if (!menuOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+              const onDown = (event) => {
+                if (!menuRef.current || !menuRef.current.contains(event.target)) setMenuOpen(false);
+              };
+              const onKey = (event) => { if (event.key === 'Escape') setMenuOpen(false); };
+              document.addEventListener('mousedown', onDown);
+              document.addEventListener('keydown', onKey);
+              return () => {
+                document.removeEventListener('mousedown', onDown);
+                document.removeEventListener('keydown', onKey);
+              };
+            }, [menuOpen]);
+
+            const run = async (fn) => {
+              setBusy(true); setError('');
+              try { await fn(); } catch (err) { setError(err?.message ?? String(err)); }
+              finally { setBusy(false); }
+            };
+            const flash = (message) => {
+              setNotice(message);
+              if (noticeRef.current) clearTimeout(noticeRef.current);
+              noticeRef.current = setTimeout(() => setNotice(''), 1500);
+            };
+            const submit = () => {
+              const text = input.replace(/[\r\n]+$/, '');
+              if (text === '' || busy) return;
+              setInput('');
+              setFollow(true);
+              void run(async () => {
+                const r = await call('st.send', { id, input: text, source: 'user' });
+                if (r?.ok !== true) setError(fmtStError(r?.error, t('stFailed')));
+              });
+            };
+            const signal = (name) => void run(async () => {
+              const r = await call('st.signal', { id, signal: name });
+              if (r?.ok !== true) setError(fmtStError(r?.error, t('stFailed')));
+            });
+            const onScroll = () => {
+              const el = preRef.current;
+              if (!el) return;
+              setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+            };
+            const jump = () => {
+              setFollow(true);
+              if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
+            };
+            const copy = async () => {
+              const text = rows.map((row) => row.text).join('\n');
+              if (text.trim() === '') { flash(t('stCopyEmpty')); return; }
+              try { await navigator.clipboard.writeText(text); flash(t('stCopied')); } catch { /* clipboard unavailable */ }
+            };
+            const popup = () => {
+              if (typeof window === 'undefined' || typeof window.open !== 'function') return;
+              const opened = window.open(stPopupUrl(id), '_blank', 'width=960,height=640');
+              if (!opened) setError(t('stFailed'));
+            };
+            const closeTerminal = async () => {
+              if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+                && !window.confirm(t('stCloseConfirm'))) return;
+              setMenuOpen(false);
+              await run(async () => {
+                const r = await call('st.close', { id });
+                if (r?.ok !== true) { setError(fmtStError(r?.error, t('stFailed'))); return; }
+                if (typeof onClosed === 'function') onClosed();
+              });
+            };
+            const menuItems = [
+              { key: 'popup', icon: 'popup', label: t('stPopup'), run: popup },
+              { key: 'copy', icon: 'copy', label: t('stCopy'), run: () => void copy() },
+              { key: 'clear', icon: 'clear', label: t('stClearView'), run: () => { setRows([]); setFollow(true); } },
+              { key: 'close', icon: 'close', label: t('stClose'), danger: true, run: () => void closeTerminal() },
+            ];
+            const running = terminal?.state === 'running';
+            const title = terminal?.name ?? id;
+            const meta = terminal ? `${terminal.cols}×${terminal.rows} · ${terminal.endLine - terminal.startLine} ${t('stLines')}` : '';
+            const canType = running && !busy;
+            return React.createElement('div', { className: 'dsh-tools-st', ref: stThemeRef },
+              React.createElement('div', { className: 'dsh-tools-stNavBar' },
+                onBack ? React.createElement('button', { className: 'dsh-tools-stIconBtn', type: 'button', title: t('stBack'), 'aria-label': t('stBack'), onClick: onBack },
+                  React.createElement(StIcon, { name: 'back' })) : null,
+                React.createElement('div', { className: 'dsh-tools-stNavBarMain' },
+                  React.createElement('div', { className: 'dsh-tools-stNavBarTitle', title }, title),
+                  React.createElement('div', { className: 'dsh-tools-stNavBarSub', title: terminal?.cwd ?? '' }, terminal?.cwd ?? '')),
+                terminal ? React.createElement(StBadge, { terminal }) : null,
+                React.createElement('div', { className: 'dsh-tools-stMenuAnchor', ref: menuRef },
+                  React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain', type: 'button', title: t('stMore'), 'aria-label': t('stMore'), 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, onClick: () => setMenuOpen((open) => !open) },
+                    React.createElement(StIcon, { name: 'more' })),
+                  menuOpen ? React.createElement('div', { className: 'dsh-tools-stMenu', role: 'menu' },
+                    ...menuItems.map((item) => React.createElement('button', { key: item.key, className: 'dsh-tools-stMenuItem' + (item.danger ? ' dsh-tools-stMenuDanger' : ''), type: 'button', role: 'menuitem', onClick: item.run },
+                      React.createElement(StIcon, { name: item.icon, size: 15 }), item.label))) : null),
+              ),
+              React.createElement('div', { className: 'dsh-tools-stBody' },
+                React.createElement('pre', { className: 'dsh-tools-stPre', ref: preRef, onScroll },
+                  rows.map((row) => React.createElement('div', { key: row.n, 'data-n': row.n, className: stIsAiRow(row.text) ? 'dsh-tools-stAi' : undefined }, row.text === '' ? ' ' : row.text))),
+                !follow ? React.createElement('button', { className: 'dsh-tools-stJump', type: 'button', onClick: jump },
+                  React.createElement(StIcon, { name: 'down', size: 14 }), t('stLatest')) : null,
+              ),
+              React.createElement('div', { className: 'dsh-tools-stComposer' },
+                React.createElement('input', { className: 'dsh-tools-stInput', value: input, disabled: !running, 'aria-label': t('stInputPlaceholder'),
+                  placeholder: running ? t('stInputPlaceholder') : t('stExited'),
+                  onChange: (e) => setInput(e.target.value),
+                  onKeyDown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing) { e.preventDefault(); submit(); } } }),
+                React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPri dsh-tools-stSend', type: 'button', disabled: !canType || input.trim() === '', title: t('stSend'), 'aria-label': t('stSend'), onClick: submit },
+                  React.createElement(StIcon, { name: 'send' }))),
+              React.createElement('div', { className: 'dsh-tools-stActions' },
+                React.createElement('button', { className: 'dsh-tools-stBtn dsh-tools-stBtnSm', type: 'button', disabled: !running || busy, title: t('stInterruptHint'), onClick: () => signal('SIGINT') }, t('stInterrupt')),
+                React.createElement('span', { className: error ? 'dsh-tools-stNote dsh-tools-stErr' : 'dsh-tools-stNote', role: error ? 'alert' : undefined }, error || notice || meta),
+              ),
+            );
+          };
+
+          // List view: large title + "+" primary action, inset grouped rows
+          // (status dot, name, cwd, close), designed empty/loading/error
+          // states, and an iOS-style alert sheet for "New terminal".
+          const StPanel = () => {
+            const [state, setState] = React.useState(null); // null = loading
+            const [selected, setSelected] = React.useState('');
+            const [error, setError] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+            const [sheet, setSheet] = React.useState(false);
+            const [draftName, setDraftName] = React.useState('');
+            const listRef = React.useRef(null);
+            const mountedRef = React.useRef(true);
+            React.useEffect(() => () => { mountedRef.current = false; }, []);
+            const refresh = React.useCallback(async () => {
+              try {
+                const r = await call('st.list', {});
+                if (!mountedRef.current) return;
+                if (r?.ok !== true) { setError(fmtStError(r?.error, t('stFailed'))); return; }
+                setError('');
+                const v = r.value ?? {};
+                setState(v);
+                const ids = (v.terminals ?? []).map((item) => item.id);
+                if (listRef.current !== null) {
+                  const gone = listRef.current.find((item) => !ids.includes(item));
+                  if (gone === selected) setSelected(ids[0] ?? '');
+                }
+                listRef.current = ids;
+              } catch (err) { if (mountedRef.current) setError(err?.message ?? String(err)); }
+            }, [selected]);
+            React.useEffect(() => {
+              void refresh();
+              // Slow list refresh (terminals opened/renamed/closed by the AI or
+              // another window show up without a manual reload).
+              const timer = typeof setInterval === 'function' ? setInterval(() => { void refresh(); }, 3000) : null;
+              return () => { if (timer !== null) clearInterval(timer); };
+            }, [refresh]);
+
+            // New terminals start in the workspace the user is looking at
+            // (main-view session cwd); the Host falls back to the home dir.
+            const stNewPayload = (name) => {
+              const payload = {};
+              const trimmed = name.trim();
+              if (trimmed !== '') payload.name = trimmed;
+              const cwd = stMainViewCwd();
+              if (cwd !== '') payload.cwd = cwd;
+              return payload;
+            };
+            const create = async (name) => {
+              setBusy(true); setError('');
+              try {
+                const r = await call('st.create', stNewPayload(name));
+                if (r?.ok !== true) { setError(fmtStError(r?.error, t('stFailed'))); return; }
+                setDraftName(''); setSheet(false);
+                await refresh();
+                if (r.value?.terminal?.id) setSelected(r.value.terminal.id);
+              } catch (err) { setError(err?.message ?? String(err)); }
+              finally { setBusy(false); }
+            };
+            const close = async (id) => {
+              if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+                && !window.confirm(t('stCloseConfirm'))) return;
+              setBusy(true);
+              try {
+                const r = await call('st.close', { id });
+                if (r?.ok !== true) setError(fmtStError(r?.error, t('stFailed')));
+                await refresh();
+              } catch (err) { setError(err?.message ?? String(err)); }
+              finally { setBusy(false); }
+            };
+            const openSheet = () => { setDraftName(''); setError(''); setSheet(true); };
+
+            const terminals = state?.terminals ?? [];
+            const current = terminals.find((item) => item.id === selected);
+            if (current) {
+              return React.createElement('div', { className: 'dsh-tools-st', style: { height: '100%' }, ref: stThemeRef },
+                React.createElement(StConsole, { key: current.id, id: current.id, onBack: () => setSelected(''), onClosed: () => setSelected('') }));
+            }
+            const max = Number.isInteger(state?.max) ? state.max : 8;
+            const maxed = terminals.length >= max;
+            const cwd = stMainViewCwd();
+            let content;
+            if (state === null) {
+              content = [0, 1, 2].map((i) => React.createElement('div', { key: i, className: 'dsh-tools-stSkel', 'aria-hidden': 'true' }));
+            } else if (terminals.length === 0) {
+              content = React.createElement('div', { className: 'dsh-tools-stEmpty', role: 'status' },
+                React.createElement('div', { className: 'dsh-tools-stEmptyIcon' }, React.createElement(StIcon, { name: 'terminal', size: 28 })),
+                React.createElement('div', { className: 'dsh-tools-stEmptyTitle' }, t('stEmptyTitle')),
+                React.createElement('div', { className: 'dsh-tools-stEmptyText' }, t('stEmpty')));
+            } else {
+              content = [
+                React.createElement('div', { key: 'label', className: 'dsh-tools-stSection' }, t('stAll')),
+                React.createElement('div', { key: 'group', className: 'dsh-tools-stGroup', role: 'list' },
+                  terminals.map((item) => {
+                    const running = item.state === 'running';
+                    const meta = (running ? '' : t('stExited') + stExitLabel(item) + ' · ') + item.cwd;
+                    return React.createElement('div', { key: item.id, className: 'dsh-tools-stItem', role: 'listitem', tabIndex: 0,
+                      onClick: () => setSelected(item.id),
+                      onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelected(item.id); } } },
+                      React.createElement('span', { className: 'dsh-tools-stDot' + (running ? ' dsh-tools-stDotRun' : ''), 'aria-hidden': 'true' }),
+                      React.createElement('div', { className: 'dsh-tools-stItemMain' },
+                        React.createElement('span', { className: 'dsh-tools-stItemName' }, item.name),
+                        React.createElement('span', { className: 'dsh-tools-stItemMeta', title: item.cwd }, meta)),
+                      React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain dsh-tools-stItemClose', type: 'button', disabled: busy,
+                        title: t('stClose'), 'aria-label': t('stClose') + ' ' + item.name,
+                        onClick: (e) => { e.stopPropagation(); void close(item.id); } },
+                        React.createElement(StIcon, { name: 'close', size: 14 })));
+                  })),
+              ];
+            }
+            const sheetNode = sheet ? React.createElement('div', { className: 'dsh-tools-stSheetWrap', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dsh-tools-st-sheet-title',
+              onMouseDown: (e) => { if (e.target === e.currentTarget) setSheet(false); },
+              onKeyDown: (e) => { if (e.key === 'Escape') setSheet(false); } },
+              React.createElement('div', { className: 'dsh-tools-stSheet' },
+                React.createElement('div', { className: 'dsh-tools-stSheetTitle', id: 'dsh-tools-st-sheet-title' }, t('stNew')),
+                React.createElement('div', { className: 'dsh-tools-stSheetText' }, t('stNewHint'),
+                  cwd ? React.createElement('span', { className: 'dsh-tools-stSheetCwd', title: cwd }, cwd) : null),
+                React.createElement('input', { className: 'dsh-tools-stSheetInput', value: draftName, placeholder: t('stName'), 'aria-label': t('stName'), maxLength: 40, autoFocus: true, disabled: busy,
+                  onChange: (e) => setDraftName(e.target.value),
+                  onKeyDown: (e) => { if (e.key === 'Enter' && !e.nativeEvent?.isComposing) { e.preventDefault(); void create(draftName); } } }),
+                React.createElement('div', { className: 'dsh-tools-stSheetBtns' },
+                  React.createElement('button', { className: 'dsh-tools-stBtn dsh-tools-stBtnGhost', type: 'button', disabled: busy, onClick: () => setSheet(false) }, t('stCancel')),
+                  React.createElement('button', { className: 'dsh-tools-stBtn dsh-tools-stBtnPri', type: 'button', disabled: busy || state?.available === false, onClick: () => void create(draftName) }, t('stCreate')))))
+              : null;
+            return React.createElement('div', { className: 'dsh-tools-st', ref: stThemeRef },
+              React.createElement('div', { className: 'dsh-tools-stNav' },
+                React.createElement('div', null,
+                  React.createElement('div', { className: 'dsh-tools-stNavTitle' }, t('st')),
+                  React.createElement('div', { className: 'dsh-tools-stNavSub' }, state && state.available !== false ? `${terminals.length} / ${max}` : ' ')),
+                React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPri', type: 'button', title: t('stNew'), 'aria-label': t('stNew'),
+                  disabled: busy || state?.available === false || maxed, onClick: openSheet },
+                  React.createElement(StIcon, { name: 'plus', size: 18 }))),
+              React.createElement('div', { className: 'dsh-tools-stScroll' },
+                content,
+                maxed ? React.createElement('div', { className: 'dsh-tools-stHint' }, t('stMaxed')) : null,
+                state?.available === false ? React.createElement('div', { className: 'dsh-tools-stBanner', role: 'alert' }, t('stUnavailable')) : null,
+                error ? React.createElement('div', { className: 'dsh-tools-stBanner', role: 'alert' }, error) : null,
+                React.createElement('div', { className: 'dsh-tools-stHint' },
+                  React.createElement('div', null, t('stAiHint')),
+                  React.createElement('div', null,
+                    React.createElement('code', null, 'shared_terminal_read { id }'), ' ',
+                    React.createElement('code', null, 'shared_terminal_send { id, input, until }')))),
+              sheetNode,
+            );
+          };
+
+          // Tab type on the right-sidebar registry (same mechanism as 资源控制).
+          let tabsService = null;
+          let typeDispose = null;
+          const syncType = () => {
+            const want = featureFlags.st === true && tabsService !== null
+              && typeof tabsService.register === 'function';
+            if (want && typeDispose === null) {
+              typeDispose = tabsService.register({
+                id: ST_TAB_TYPE_ID,
+                kind: ST_TAB_TYPE_ID,
+                title: () => t('st'),
+                guide: [{
+                  id: 'st',
+                  order: 6, // right below 资源控制(5)
+                  title: () => t('st'),
+                  description: () => t('stGuideDesc'),
+                  icon: () => '>_',
+                }],
+              });
+            } else if (!want && typeDispose !== null) {
+              try { typeDispose(); } catch { /* registry already refreshed */ }
+              typeDispose = null;
+            }
+          };
+          stFlagsHook = syncType;
+          disposers.push(ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
+            { name: 'sidebar.right.pane.tab', key: ST_TAB_TYPE_ID },
+            StPanel,
+          )));
+          try {
+            const tabsFiber = ctx.inject(['sidebarRightTabs'], (scope) => {
+              tabsService = scope?.sidebarRightTabs ?? null;
+              syncType();
+            });
+            if (tabsFiber && typeof tabsFiber.dispose === 'function') {
+              disposers.push(() => { try { tabsFiber.dispose(); } catch { /* already disposed */ } });
+            }
+          } catch { /* client runtime without callback inject */ }
+          syncType();
+
+          // Pop-out window: when the page URL names a terminal, render a
+          // full-viewport kiosk console over the app chrome instead. Plain DOM
+          // (no react-dom here): same nav bar / transcript / composer as the
+          // sidebar console, driven by the same RPCs.
+          const popupId = stPopupId();
+          if (popupId !== null && typeof document !== 'undefined') {
+            const kiosk = document.createElement('div');
+            kiosk.className = 'dsh-tools-stKiosk';
+            document.body.appendChild(kiosk);
+            let alive = true;
+            let timer = null;
+            let since = null;
+            let info = null;
+            let follow = true;
+            let busy = false;
+            kiosk.innerHTML = [
+              '<div class="dsh-tools-st">',
+              '  <div class="dsh-tools-stNavBar">',
+              '    <button type="button" class="dsh-tools-stIconBtn dsh-tools-stIconBtnPlain" data-act="back">' + stIconHtml('back', 20) + '</button>',
+              '    <div class="dsh-tools-stNavBarMain"><div class="dsh-tools-stNavBarTitle"></div><div class="dsh-tools-stNavBarSub"></div></div>',
+              '    <span class="dsh-tools-stBadge" role="status"><span class="dsh-tools-stBadgeDot"></span><span class="dsh-tools-stBadgeText"></span></span>',
+              '  </div>',
+              '  <div class="dsh-tools-stBody"><pre class="dsh-tools-stPre"></pre>',
+              '    <button type="button" class="dsh-tools-stJump dsh-tools-stHidden" data-act="jump">' + stIconHtml('down', 14) + '<span class="dsh-tools-stJumpText"></span></button></div>',
+              '  <div class="dsh-tools-stComposer"><input class="dsh-tools-stInput" />',
+              '    <button type="button" class="dsh-tools-stIconBtn dsh-tools-stIconBtnPri dsh-tools-stSend" data-act="send">' + stIconHtml('send') + '</button></div>',
+              '  <div class="dsh-tools-stActions"><button type="button" class="dsh-tools-stBtn dsh-tools-stBtnSm" data-act="interrupt"></button><span class="dsh-tools-stNote"></span></div>',
+              '</div>',
+            ].join('');
+            stApplyTheme(kiosk.firstElementChild);
+            const q = (sel) => kiosk.querySelector(sel);
+            const $title = q('.dsh-tools-stNavBarTitle'); const $sub = q('.dsh-tools-stNavBarSub');
+            const $dot = q('.dsh-tools-stBadgeDot'); const $badgeText = q('.dsh-tools-stBadgeText');
+            const $input = q('input'); const $send = q('[data-act="send"]'); const $interrupt = q('[data-act="interrupt"]'); const $back = q('[data-act="back"]');
+            const $jump = q('[data-act="jump"]'); const $jumpText = q('.dsh-tools-stJumpText');
+            const $pre = q('pre'); const $note = q('.dsh-tools-stNote');
+            $back.title = t('stBackApp'); $back.setAttribute('aria-label', t('stBackApp'));
+            $send.title = t('stSend'); $send.setAttribute('aria-label', t('stSend'));
+            $input.setAttribute('aria-label', t('stInputPlaceholder'));
+            $interrupt.textContent = t('stInterrupt'); $interrupt.title = t('stInterruptHint');
+            $jumpText.textContent = t('stLatest');
+            $title.textContent = popupId;
+            const showJump = (show) => { if (show) $jump.classList.remove('dsh-tools-stHidden'); else $jump.classList.add('dsh-tools-stHidden'); };
+            const paint = () => {
+              const running = info?.state === 'running';
+              $title.textContent = info?.name ?? popupId;
+              $sub.textContent = info?.cwd ?? '';
+              $sub.title = info?.cwd ?? '';
+              $badgeText.textContent = running ? t('stRunning') : t('stExited') + stExitLabel(info);
+              $dot.className = 'dsh-tools-stBadgeDot' + (running ? ' dsh-tools-stBadgeDotRun' : '');
+              $input.placeholder = running ? t('stInputPlaceholder') : t('stExited');
+              $input.disabled = !running; $send.disabled = !running || busy; $interrupt.disabled = !running || busy;
+              $note.className = 'dsh-tools-stNote' + ($note.dataset.err === '1' ? ' dsh-tools-stErr' : '');
+              $note.textContent = info ? `${info.cols}×${info.rows} · ${info.endLine - info.startLine} ${t('stLines')}` : '';
+            };
+            const makeRow = (n, text) => {
+              const div = document.createElement('div');
+              div.dataset.n = String(n);
+              if (stIsAiRow(text)) div.className = 'dsh-tools-stAi';
+              div.textContent = text === '' ? ' ' : text;
+              return div;
+            };
+            // Incremental append: the bulk first read replaces the pane, later
+            // polls append only the new rows and trim the top beyond the cap.
+            const appendRows = (from, lines, replace) => {
+              if (replace) $pre.replaceChildren();
+              const last = $pre.children.length ? Number($pre.children[$pre.children.length - 1].dataset.n) : -1;
+              const skip = from <= last ? last - from + 1 : 0;
+              const frag = document.createDocumentFragment();
+              for (let i = skip; i < lines.length; i++) frag.appendChild(makeRow(from + i, lines[i]));
+              $pre.appendChild(frag);
+              while ($pre.children.length > ST_VIEW_LINES) $pre.removeChild($pre.firstChild);
+            };
+            const note = (message, isError) => {
+              $note.dataset.err = isError ? '1' : '0';
+              $note.textContent = message;
+            };
+            const step = async () => {
+              const first = since === null;
+              let delay = ST_POLL_MS;
+              try {
+                const r = await call('st.read', first ? { id: popupId } : { id: popupId, sinceLine: since });
+                if (!alive) return;
+                if (r?.ok !== true) { note(fmtStError(r?.error, t('stFailed')), true); delay = ST_POLL_EXITED_MS; }
+                else {
+                  const v = r.value ?? {};
+                  since = v.toLine; info = v.terminal ?? null;
+                  if (Array.isArray(v.lines) && v.lines.length) appendRows(v.from, v.lines, first);
+                  if (info?.state !== 'running') delay = ST_POLL_EXITED_MS;
+                }
+              } catch (err) { if (!alive) return; note(err?.message ?? String(err), true); delay = ST_POLL_EXITED_MS; }
+              paint();
+              if (follow) $pre.scrollTop = $pre.scrollHeight;
+              showJump(!follow && info?.state === 'running');
+              timer = setTimeout(step, delay);
+            };
+            const act = async (fn) => {
+              busy = true; paint();
+              try { await fn(); } catch (err) { if (alive) note(err?.message ?? String(err), true); }
+              finally { busy = false; if (alive) paint(); }
+            };
+            const send = () => {
+              const text = $input.value.replace(/[\r\n]+$/, '');
+              if (text === '' || busy) return;
+              $input.value = ''; follow = true;
+              void act(async () => {
+                const r = await call('st.send', { id: popupId, input: text, source: 'user' });
+                if (r?.ok !== true) note(fmtStError(r?.error, t('stFailed')), true);
+              });
+            };
+            $send.addEventListener('click', send);
+            $input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+            $interrupt.addEventListener('click', () => void act(async () => {
+              const r = await call('st.signal', { id: popupId, signal: 'SIGINT' });
+              if (r?.ok !== true) note(fmtStError(r?.error, t('stFailed')), true);
+            }));
+            $jump.addEventListener('click', () => { follow = true; $pre.scrollTop = $pre.scrollHeight; showJump(false); });
+            $back.addEventListener('click', () => { try { window.close(); } catch { /* not script-opened */ } try { location.href = location.origin + location.pathname; } catch { /* ignore */ } });
+            $pre.addEventListener('scroll', () => {
+              follow = $pre.scrollHeight - $pre.scrollTop - $pre.clientHeight < 24;
+              showJump(!follow && info?.state === 'running');
+            });
+            document.title = t('stPopupTitle') + ' · ' + popupId;
+            paint();
+            step();
+            disposers.push(() => {
+              alive = false;
+              if (timer) clearTimeout(timer);
+              kiosk.remove();
+            });
+          }
+
+          return () => {
+            if (stFlagsHook === syncType) stFlagsHook = null;
+            if (typeDispose !== null) {
+              try { typeDispose(); } catch { /* registry already refreshed */ }
+              typeDispose = null;
+            }
+            for (const dispose of disposers.splice(0)) {
+              try { dispose(); } catch { /* already gone */ }
+            }
+          };
         };
 
         // ---- source control (right sidebar: Start-guide entry + tab) ----
@@ -3906,36 +4753,43 @@ window.__ModuleLoader__.load({
           renderMenu();
         };
 
-        // Hot-reload installed plugin code via the Host's hmr service; the
-        // outcome is confirmed by watching dev.ping's module version change.
+        // Reload BOTH halves of this plugin with one click. The Host re-runs
+        // its hmr reconcile (plugin backend code) and then republishes this
+        // browser bundle, so every open window remounts client.js with fresh
+        // state — no F5 needed (the desktop shell offers none). Only when the
+        // Host cannot hot-swap the bundle, or the swap never arrives, does the
+        // page reload itself so the user is never left on stale code.
+        let reloadNote = '';
+        const reloadPageSoon = (delayMs, note) => {
+          reloadNote = note;
+          phase = 'done';
+          renderMenu();
+          setTimeout(() => { location.reload(); }, delayMs);
+        };
         const doReload = async () => {
           menuMode = 'reload';
+          reloadNote = '';
           phase = 'busy';
           renderMenu();
           try {
-            let versionBefore = '';
-            try {
-              const ping = await call('dev.ping', {});
-              if (ping?.ok === true) versionBefore = String(ping?.value?.version ?? '');
-            } catch { /* keep "" — best effort */ }
-            const result = await call('dev.reconcile', {});
+            const result = await call('dev.reload', {});
             if (result?.ok !== true) {
               const err = result?.error;
               throw new Error(typeof err?.message === 'string' && err.message !== ''
                 ? (typeof err?.code === 'string' && err.code !== '' ? `[${err.code}] ${err.message}` : err.message)
                 : t('errorGeneric'));
             }
-            let confirmed = false;
-            for (let i = 0; i < 14; i += 1) {
-              await new Promise((resolve) => { setTimeout(resolve, 700); });
-              try {
-                const ping = await call('dev.ping', {});
-                const version = ping?.ok === true ? String(ping?.value?.version ?? '') : '';
-                if (version !== '' && version !== versionBefore) { confirmed = true; break; }
-              } catch { /* routes re-register while fibers restart; keep polling */ }
+            if (String(result?.value?.client ?? 'unavailable') !== 'scheduled') {
+              reloadPageSoon(1500, t('reloadNoHot'));
+              return;
             }
-            if (confirmed) phase = 'done';
-            else { phase = 'error'; errorMessage = t('reloadUnknown'); }
+            phase = 'done';
+            renderMenu();
+            // The swap tears this plugin down within a second. Still running
+            // after 4 s means the frame never arrived or the new bundle failed
+            // to import: say so, then refresh the page instead.
+            setTimeout(() => { reloadNote = t('reloadFallback'); renderMenu(); }, 4000);
+            setTimeout(() => { location.reload(); }, 6000);
           } catch (error) {
             phase = 'error';
             errorMessage = error?.message ?? String(error);
@@ -3986,7 +4840,7 @@ window.__ModuleLoader__.load({
             title.append(glyph, el('span', null, phase === 'busy' ? busyText : doneText));
             status.append(title);
             if (reloadFlow && phase === 'done') {
-              status.append(el('div', 'dsh-tools-itemHint dsh-tools-hintInfo', t('reloadDoneHint')));
+              status.append(el('div', 'dsh-tools-itemHint dsh-tools-hintInfo', reloadNote === '' ? t('reloadDoneHint') : reloadNote));
             }
             menuEl.append(status);
           } else if (phase === 'error') {
@@ -4109,6 +4963,7 @@ window.__ModuleLoader__.load({
         runtime.applyFlags = () => {
           ensureMounted();
           if (scFlagsHook !== null) { try { scFlagsHook(); } catch { /* registry gone */ } }
+          if (stFlagsHook !== null) { try { stFlagsHook(); } catch { /* registry gone */ } }
         };
 
         if (document.body !== null) {
@@ -4168,6 +5023,13 @@ window.__ModuleLoader__.load({
           keep(registerScUi());
         } catch (error) {
           console.warn('[dsh-tools] source control unavailable:', error);
+        }
+
+        // Shared terminals: right-sidebar tab + pop-out kiosk console.
+        try {
+          keep(registerStUi());
+        } catch (error) {
+          console.warn('[dsh-tools] shared terminals unavailable:', error);
         }
 
         // Right sidebar expanded by default on a new Session.

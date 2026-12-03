@@ -5,7 +5,7 @@
 // shell, not the desktop app, so restart must refuse with parent-mismatch).
 // Settings persistence goes to a throwaway DSH_TOOLS_HOME (set before import —
 // the module caches settings and resolves the directory at call time).
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 process.env.DSH_TOOLS_HOME = mkdtempSync(join(tmpdir(), 'dsh-tools-smoke-'));
@@ -313,6 +313,63 @@ check('dev.reconcile with hmr → scheduled immediately, reconciliation runs asy
   && message.result?.value?.scheduled === true
   && reconcileCalls.length === 2
   && reconcileCalls[0] === 'runExclusive' && reconcileCalls[1] === 'reconcileProfile');
+
+// --- dev.reload: reconcile first, then republish the browser bundle -------------
+// Without a captured clientModules service the reply still succeeds (the caller
+// refreshes the page itself) and reports client:'unavailable'.
+const reloadCalls = [];
+res = await post({ headers: baseHeaders, body: envelope('dev.ping', {}) });
+const pingVersion = JSON.parse(res.payload).result?.value?.version;
+hmrFiber.cb({
+  hmr: {
+    runExclusive: (fn) => { reloadCalls.push('runExclusive'); return Promise.resolve(fn()); },
+    reconcileProfile: async () => { reloadCalls.push('reconcileProfile'); return { warnings: ['w1'], pending: [], restartReason: null }; },
+  },
+});
+res = await post({ headers: baseHeaders, body: envelope('dev.reload', {}) });
+message = JSON.parse(res.payload);
+// dev.reload waits 400 ms before touching anything (the reply must land first);
+// poll well past that so the async chain is observed deterministically.
+for (let i = 0; i < 200 && reloadCalls.length < 2; i += 1) {
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+}
+check('dev.reload without clientModules → ok, hmr scheduled, client unavailable, reconcile ran',
+  envelopeGuard(res.payload) && message.result?.ok === true
+  && message.result?.value?.scheduled === true
+  && message.result?.value?.hmr === 'scheduled'
+  && message.result?.value?.client === 'unavailable'
+  && message.result?.value?.version === pingVersion
+  && reloadCalls.length === 2);
+// With a fake clientModules service the bundle file is touched (new mtime, same
+// bytes) and rebuilt() is asked to publish a fresh generation for this plugin —
+// only after the reconciliation finished.
+const bundlePath = join(process.env.DSH_TOOLS_HOME, 'client.js');
+writeFileSync(bundlePath, 'window.__ModuleLoader__.load({ id: "dsh-tools" })');
+const stale = new Date(Date.now() - 60_000);
+utimesSync(bundlePath, stale, stale);
+const mtimeBefore = statSync(bundlePath).mtimeMs;
+const bundleSize = statSync(bundlePath).size;
+const rebuiltCalls = [];
+fibers.find((fiber) => fiber.names.includes('clientModules')).cb({
+  clientModules: {
+    artifactBaseline: (id) => { rebuiltCalls.push(`baseline:${id}`); return { path: bundlePath, mtimeMs: mtimeBefore, ctimeMs: mtimeBefore, size: bundleSize }; },
+    rebuilt: (id) => { rebuiltCalls.push(`rebuilt:${id}`); return 'rev-2'; },
+  },
+});
+reloadCalls.length = 0;
+res = await post({ headers: baseHeaders, body: envelope('dev.reload', {}) });
+message = JSON.parse(res.payload);
+for (let i = 0; i < 300 && !rebuiltCalls.some((entry) => entry === 'rebuilt:dsh-tools'); i += 1) {
+  await new Promise((resolve) => { setTimeout(resolve, 10); });
+}
+const mtimeAfter = statSync(bundlePath).mtimeMs;
+check('dev.reload with clientModules → touches client.js, publishes after reconcile',
+  envelopeGuard(res.payload) && message.result?.ok === true
+  && message.result?.value?.client === 'scheduled'
+  && reloadCalls.length === 2 && rebuiltCalls.length === 2
+  && rebuiltCalls[0] === 'baseline:dsh-tools' && rebuiltCalls[1] === 'rebuilt:dsh-tools'
+  && mtimeAfter > mtimeBefore && mtimeAfter >= Date.now() - 5_000
+  && readFileSync(bundlePath, 'utf8') === 'window.__ModuleLoader__.load({ id: "dsh-tools" })');
 
 // --- fetch leg (connection.fetch bus) ---
 const fakeRequest = ({ headers = {}, body = null, method = 'POST' } = {}) => ({

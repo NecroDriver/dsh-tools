@@ -1,0 +1,212 @@
+// dsh-tools — shared terminal host-side test.
+// Drives the st.* RPC methods through the registered webServer route against a
+// fake `subprocess` service (PassThrough-backed PTY), checking: create/list,
+// the line-model VT interpreter (\r redraws, CSI colours, OSC titles, erase
+// line), line-addressed reads, AI sends (attribution marker, Enter, settle /
+// until), signals, resize, the terminal cap, exit bookkeeping, close, and the
+// shared_terminal_* tool definitions registered on a fake tools service.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+
+process.env.DSH_TOOLS_HOME = mkdtempSync(join(tmpdir(), 'dsh-tools-st-home-'));
+globalThis.__dshToolsSharedTerminals__ = undefined;
+const { apply } = await import('../index.js');
+
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push({ name, ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+};
+
+class FakePty {
+  constructor(spec) {
+    this.spec = spec;
+    this.output = new PassThrough();
+    this.pid = 4242;
+    this.writes = [];
+    this.signals = [];
+    this.resizes = [];
+    this.terminated = false;
+    this.done = new Promise((resolve) => { this.resolve = resolve; });
+  }
+  async write(data) { this.writes.push(data); }
+  async resize(cols, rows) { this.resizes.push([cols, rows]); }
+  async signalForeground(signal) { this.signals.push(signal); return 0; }
+  async terminate() { this.terminated = true; this.output.end(); this.resolve({ exitCode: null, signal: 'SIGTERM' }); }
+  emit(text) { this.output.write(Buffer.from(text, 'utf8')); }
+  exit(code) { this.output.end(); this.resolve({ exitCode: code, signal: null }); }
+}
+const ptys = [];
+const fakeSubprocess = { async spawnTerminal(spec) { const pty = new FakePty(spec); ptys.push(pty); return pty; } };
+
+let route = null;
+const fibers = [];
+const warns = [];
+const ctx = {
+  logger: { info: () => {}, warn: (line) => { warns.push(line); }, error: () => {} },
+  inject(names, cb) {
+    const fiber = { names, cb, disposed: false, dispose() { this.disposed = true; } };
+    fibers.push(fiber);
+    return fiber;
+  },
+  webServer: { register(def) { route = def; return () => { route = null; }; } },
+  connection: { fetch: { register() { return () => {}; } } },
+};
+const teardown = apply(ctx);
+const subprocessFiber = fibers.find((fiber) => fiber.names.includes('subprocess'));
+subprocessFiber.cb({ subprocess: fakeSubprocess });
+const toolsFiber = fibers.find((fiber) => fiber.names.includes('tools'));
+const registered = [];
+const sections = [];
+toolsFiber.cb({
+  tools: { register(definition) { registered.push(definition); return () => {}; } },
+  systemPrompt: { section(def) { sections.push(def); } },
+});
+await new Promise((resolve) => { setTimeout(resolve, 60); });
+
+const nodeRequest = (body) => ({
+  method: 'POST',
+  headers: { host: '127.0.0.1:14489', 'content-type': 'application/json' },
+  async *[Symbol.asyncIterator]() { if (body !== '') yield Buffer.from(body, 'utf8'); },
+});
+const post = async (method, payload) => {
+  let resolveFinished;
+  const finished = new Promise((resolve) => { resolveFinished = resolve; });
+  const res = { status: 0, payload: null, writeHead(status) { this.status = status; }, end(text) { this.payload = text; resolveFinished(this); } };
+  route.handler(nodeRequest(JSON.stringify({ type: 'client-request', rpcId: `r${Math.random()}`, method: 'dsh-tools', payload: { method, payload } })), res);
+  const done = await finished;
+  return JSON.parse(done.payload).result;
+};
+const tick = (ms = 20) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// --- create / list ---
+let r = await post('st.list', {});
+check('list starts empty', r.ok && r.value.terminals.length === 0 && r.value.available === true);
+r = await post('st.create', { name: '  aicx-dev  ' });
+check('create T1 keeps a trimmed name', r.ok && r.value.terminal.id === 'T1' && r.value.terminal.name === 'aicx-dev', JSON.stringify(r));
+check('spawn spec: pty shell + ELECTRON_RUN_AS_NODE tombstone', ptys[0].spec.argv[0].toLowerCase().endsWith('.exe') && ptys[0].spec.env.ELECTRON_RUN_AS_NODE === undefined && ptys[0].spec.env.PAGER === 'cat' && ptys[0].spec.cols === 200 && ptys[0].spec.rows === 40, JSON.stringify(ptys[0].spec.argv));
+r = await post('st.create', { name: 'ok', cwd: 'relative/nope' });
+check('relative cwd falls back to home', r.ok && r.value.terminal.id === 'T2' && r.value.terminal.cwd.length > 2 && /^[a-zA-Z]:[\\/]/.test(r.value.terminal.cwd), r.value?.terminal?.cwd);
+r = await post('st.create', { id: 'T1' });
+check('third terminal is T3', r.ok && r.value.terminal.id === 'T3');
+await post('st.close', { id: 'T3' });
+await post('st.close', { id: 'T2' });
+
+// --- VT interpreter ---
+const pty = ptys[0];
+pty.emit('PS D:\\proj> \x1b[32mgit pull\x1b[0m\r\n');
+await tick();
+pty.emit('Remote: counting\r[=====   ]  50%\r[==========] 100%\n');
+await tick();
+r = await post('st.read', { id: 'T1' });
+check('\\r redraw keeps only the final progress frame', r.value.lines.includes('[==========] 100%') && !r.value.lines.join('\n').includes('50%'), JSON.stringify(r.value.lines));
+pty.emit('\x1b[1A\x1b[2Krepainted line\n\x1b]0;aicx @ D:\\proj\x07');
+pty.emit('tab\there\nwide 中文 width\n');
+await tick();
+r = await post('st.read', { id: 'T1' });
+const text = r.value.lines.join('\n');
+check('read returns every line with toLine', r.ok && r.value.from === 0 && r.value.toLine === r.value.lines.length && r.value.truncated === false, JSON.stringify({ from: r.value.from, toLine: r.value.toLine, n: r.value.lines.length, truncated: r.value.truncated, start: r.value.terminal.startLine }));
+check('CSI colour codes are stripped', text.includes('git pull') && !text.includes('\x1b') && !text.includes('[32m'));
+check('cursor-up + erase-line repaints in place', text.includes('repainted line') && !text.includes('Remote: counting') && !text.includes('100%'), JSON.stringify(r.value.lines));
+check('OSC title captured', r.value.terminal.title === 'aicx @ D:\\proj', r.value.terminal.title);
+check('tabs expand to the next 8-column stop, CJK counted as two cells', text.includes('tab     here') && text.includes('wide 中文 width'), JSON.stringify(r.value.lines));
+r = await post('st.read', { id: 'T1', lines: 2 });
+check('lines=N returns the newest N lines', r.value.lines.length === 2 && r.value.from === r.value.terminal.endLine - 2);
+const since = r.value.from;
+r = await post('st.read', { id: 'T1', sinceLine: since });
+check('sinceLine returns only newer lines', r.value.from === since && r.value.lines.length === 2);
+
+// --- PSReadLine (Windows PowerShell) redraws the input line with CUP on every keystroke: replay of a raw capture ---
+await post('st.create', { name: 'replay' });
+const freshId = 'T4';
+const fresh = ptys[ptys.length - 1];
+fresh.emit('\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001hPS C:\\Users\\11934> \x1b[?25l\x1b[1;20H\x1b[93mn\x1b[39;49m\x1b[0m\x1b[1;21H\x1b[?25h\x1b[?25l\x1b[1;20H\x1b[93mno\x1b[39;49m\x1b[0m\x1b[1;22H\x1b[?25h\x1b[1;27H\x1b[1;27H\r\n\x1b[0m\x1b[0mv26.13.1\r\n\x1b]0;powershell.exe\x1b\\PS C:\\Users\\11934> \x1b[3;18H\x1b[91m> \x1b[0m\x1b[3;20H\x1b[93mWrite-Output\x1b[39;49m \x1b[36m"\x1b[39;49m\x1b[0m\x1b[3;45H\x1b[3;45H\r\n\x1b[0m\x1b[0mhello 中文\r\nPS C:\\Users\\11934> ');
+await tick();
+r = await post('st.read', { id: freshId });
+check('CUP redraw lands on the prompt line (no doubled echo)', r.ok && r.value.lines.join('\n') === 'PS C:\\Users\\11934> no\nv26.13.1\nPS C:\\Users\\11934> Write-Output "\nhello 中文\nPS C:\\Users\\11934> ' && r.value.terminal.title === 'powershell.exe', JSON.stringify({ lines: r.value.lines, title: r.value.terminal.title, ok: r.ok }));
+r = await post('st.send', { id: freshId, input: 'git status', source: 'ai', label: 'feedbeef', waitMs: 100 });
+const after = await post('st.read', { id: freshId });
+await post('st.close', { id: freshId });
+check('AI marker is spliced above the prompt line and captured', r.value.text.includes('[AI feedbeef] git status') && after.value.lines.slice(4).join('\n') === '[AI feedbeef] git status\nPS C:\\Users\\11934> ' && r.value.fromLine === 4, JSON.stringify({ text: r.value.text, lines: after.value.lines.slice(4), fromLine: r.value.fromLine }));
+
+// --- send: attribution marker, Enter, settle ---
+r = await post('st.send', { id: 'T1', input: 'pnpm dev', source: 'ai', label: '1a2b3c4d-xxxx' });
+check('AI send writes input + Enter and reports new output', r.ok && pty.writes.includes('pnpm dev\r') && r.value.text.includes('[AI 1a2b3c4d-xxxx] pnpm dev') && r.value.toLine > r.value.fromLine, JSON.stringify(r.value));
+check('send settles as not timed out', r.value.timedOut === false && r.value.matched === false);
+const before = r.value.toLine;
+pty.emit('echo after\r\n');
+await tick(30);
+let sending = post('st.send', { id: 'T1', input: 'echo hi', source: 'ai', label: 'sess', until: 'LOCAL:' });
+await tick(30);
+pty.emit('Local: http://localhost:3000\r\n');
+r = await sending;
+check('until matches case-insensitively on output after input', r.ok && r.value.matched === true && r.value.text.includes('localhost:3000') && r.value.fromLine >= before, JSON.stringify(r.value));
+r = await post('st.send', { id: 'T1', input: 'no newline', enter: false });
+check('enter:false sends raw input', r.ok && pty.writes[pty.writes.length - 1] === 'no newline');
+r = await post('st.send', { id: 'T1', input: '' });
+check('empty input rejected', r.ok === false && r.error.code === 'bad-request');
+
+// --- wait / signal / resize ---
+let waited = post('st.wait', { id: 'T1', until: 'READY', waitMs: 2000 });
+await tick(30);
+pty.emit('build ok\r\nREADY\r\n');
+r = await waited;
+check('wait resolves when the pattern appears', r.ok && r.value.matched === true && r.value.text.includes('READY'));
+r = await post('st.wait', { id: 'T1', until: 'never-appears', waitMs: 120 });
+check('wait times out without the pattern', r.ok && r.value.matched === false && r.value.timedOut === true);
+r = await post('st.signal', { id: 'T1' });
+check('default signal is SIGINT', r.ok && pty.signals[0] === 'SIGINT');
+r = await post('st.signal', { id: 'T1', signal: 'SIGTERM' });
+check('explicit signal forwarded', r.ok && pty.signals[1] === 'SIGTERM');
+r = await post('st.signal', { id: 'T1', signal: 'SIGLOL' });
+check('unknown signal rejected', r.ok === false && r.error.code === 'bad-request');
+r = await post('st.resize', { id: 'T1', cols: 120, rows: 30 });
+check('resize forwarded and clamped', r.ok && pty.resizes[0][0] === 120 && pty.resizes[0][1] === 30);
+
+// --- cap, exit, close ---
+const cap = [];
+for (let i = 0; i < 7; i++) cap.push((await post('st.create', {})).value.terminal.id);
+r = await post('st.create', {});
+check('ninth terminal hits the cap', r.ok === false && r.error.code === 'st-limit' && r.error.details.max === 8, JSON.stringify(r));
+for (const id of cap) await post('st.close', { id });
+pty.emit('bye');
+pty.exit(3);
+await tick(10);
+r = await post('st.list', {});
+check('exit is recorded with the exit code', r.value.terminals.length === 1 && r.value.terminals[0].state === 'exited' && r.value.terminals[0].exitCode === 3, JSON.stringify(r.value.terminals[0]));
+r = await post('st.send', { id: 'T1', input: 'late' });
+check('send to an exited terminal fails clearly', r.ok === false && r.error.code === 'st-exited');
+r = await post('st.read', { id: 'T1' });
+check('exited terminal transcript still readable (partial last line kept)', r.ok && r.value.lines.includes('bye'));
+r = await post('st.close', { id: 'T1' });
+check('close drops the terminal', r.ok && (await post('st.list', {})).value.terminals.length === 0);
+r = await post('st.read', { id: 'T1' });
+check('unknown id lists the known ids', r.ok === false && r.error.code === 'st-not-found' && Array.isArray(r.error.details.known));
+r = await post('st.rename', { id: 'T1', name: 'x' });
+check('rename needs a terminal', r.ok === false);
+
+// --- tool definitions on the fake tools service ---
+const names = registered.map((definition) => definition.name).sort();
+check('seven shared_terminal_* tools registered', names.join(',') === 'shared_terminal_close,shared_terminal_list,shared_terminal_open,shared_terminal_read,shared_terminal_send,shared_terminal_signal,shared_terminal_wait', names.join(','));
+check('system prompt guidance registered', sections.some((section) => section.name === 'tool:shared-terminal' && section.text.includes('shared_terminal_send')));
+check('plain-Node fallback defineTool logged a warning', warns.some((line) => line.includes('plain tool definitions')));
+const open = registered.find((definition) => definition.name === 'shared_terminal_open');
+const opened = await open.execute({ name: 'tool-made' }, { agent: { id: 'session-abcdef12-remainder' } });
+check('shared_terminal_open returns the terminal and a hint', opened.terminal.id === 'T12' && opened.terminal.name === 'tool-made' && opened.hint.includes('"T12"'), JSON.stringify(opened));
+const send = registered.find((definition) => definition.name === 'shared_terminal_send');
+const sent = await send.execute({ id: 'T12', input: 'dir', waitMs: 300 }, { agent: { id: 'session-abcdef12-remainder' } });
+check('shared_terminal_send marks the session (8 chars)', sent.text.includes('[AI abcdef12] dir') && ptys[ptys.length - 1].writes[0] === 'dir\r', JSON.stringify(sent));
+let threw = null;
+try { await registered.find((definition) => definition.name === 'shared_terminal_read').execute({ id: 'nope' }); } catch (error) { threw = error; }
+check('tool errors carry the rpc code', threw !== null && threw.code === 'st-not-found');
+const rendered = registered.find((definition) => definition.name === 'shared_terminal_list').output.render({}, { terminals: [] });
+check('tool render is a text part', Array.isArray(rendered) && rendered[0].type === 'text');
+
+teardown();
+check('teardown leaves shared terminals alive', globalThis.__dshToolsSharedTerminals__.terminals.has('T12') && ptys[ptys.length - 1].terminated === false);
+
+const failed = results.filter((entry) => !entry.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+process.exit(failed.length === 0 ? 0 : 1);

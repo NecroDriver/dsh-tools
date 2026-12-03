@@ -18,9 +18,10 @@
 
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -35,7 +36,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.9.3';
+const MODULE_VERSION = 'v0.10.0';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -335,6 +336,7 @@ const METHODS = {
     return { ok: true, value: { received: true } };
   },
   'dev.reconcile': handleDevReconcile,
+  'dev.reload': handleDevReload,
   suggest: handleSuggest,
   'suggest.auto': handleSuggestAuto,
   optimize: handleOptimize,
@@ -356,6 +358,15 @@ const METHODS = {
   'sc.procInput': handleScProcInput,
   'sc.procKill': handleScProcKill,
   'sc.rebaseAbort': handleScRebaseAbort,
+  'st.list': async () => handleStList(),
+  'st.create': handleStCreate,
+  'st.rename': handleStRename,
+  'st.read': async (payload) => handleStRead(payload),
+  'st.send': handleStSend,
+  'st.wait': handleStWait,
+  'st.signal': handleStSignal,
+  'st.resize': handleStResize,
+  'st.close': handleStClose,
   'usage.today': handleUsageToday,
 };
 
@@ -370,7 +381,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   // just created comes on screen (the app itself always starts it collapsed).
   // autoSuggest: after each completed AI turn draft an "intended reply" that
   // the composer shows as grey ghost text (Tab accepts it).
-  features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true, usage: true, openSidebar: true, autoSuggest: true },
+  // st: the 共享终端 sidebar tab / popup window (shared_terminal_* tools are
+  // registered regardless; the switch only hides the UI).
+  features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true, usage: true, openSidebar: true, autoSuggest: true, st: true },
   model: { provider: '', model: '' },   // '' = follow the app's default model
   sc: { roots: [] },                    // extra source-control scan roots (absolute dirs)
   phrases: [],                          // quick phrases floating above the composer (max 5)
@@ -611,6 +624,76 @@ async function handleDevReconcile() {
     }
   }, 0);
   return { ok: true, value: { scheduled: true } };
+}
+
+// ---- dev.reload: one click reloads BOTH halves of a plugin -------------------
+//
+// A plugin has a Host module (index.js — replaced by the hmr service's
+// reconcileProfile, see handleDevReconcile) and a browser bundle (client.js).
+// The browser half is re-executed in every open window by the client module
+// system whenever the bundle's artifact revision (mtime, ctime, size) changes;
+// @deepseek-ai/dsh-client-hmr stat-polls it, and clientModules.rebuilt(id)
+// publishes a new generation at once. Touching the file bumps that revision
+// without changing a byte, so even an unchanged client.js is remounted with
+// fresh plugin state — the desktop equivalent of F5, which the Electron shell
+// does not offer. Failing that, the caller refreshes the page itself.
+let clientModulesService = null;
+
+function publishClientReload() {
+  const modules = clientModulesService;
+  if (modules === null || typeof modules.rebuilt !== 'function' || typeof modules.artifactBaseline !== 'function') return 'unavailable';
+  let baseline;
+  try { baseline = modules.artifactBaseline(name); } catch { baseline = undefined; }
+  if (baseline === undefined || typeof baseline.path !== 'string') return 'unavailable';
+  try {
+    const now = new Date();
+    utimesSync(baseline.path, now, now);
+    const rev = modules.rebuilt(name);
+    return typeof rev === 'string' ? 'scheduled' : 'unavailable';
+  } catch (error) {
+    debugLog(`dev.reload client swap failed: ${String(error?.message ?? error)}`);
+    return 'failed';
+  }
+}
+
+async function handleDevReload() {
+  const hmr = hmrService;
+  const hmrReady = hmr !== null && typeof hmr.reconcileProfile === 'function' && typeof hmr.runExclusive === 'function';
+  const modules = clientModulesService;
+  const clientReady = modules !== null && typeof modules.rebuilt === 'function' && typeof modules.artifactBaseline === 'function';
+  // Everything runs after the reply is on the wire: reconciling may replace this
+  // very module (stopping the fiber that answers the RPC), and the browser swap
+  // tears down the caller's plugin. The client bundle is republished only once
+  // the Host is settled, so the fresh plugin boots against live routes.
+  setTimeout(() => {
+    const swap = () => debugLog(`dev.reload client: ${publishClientReload()}`);
+    if (!hmrReady) { swap(); return; }
+    try {
+      hmr.runExclusive(() => hmr.reconcileProfile())
+        .then((result) => {
+          debugLog(`dev.reload reconcile done: restartReason=${result?.restartReason ?? 'none'}`
+            + ` pending=${(result?.pending ?? []).length} warnings=${(result?.warnings ?? []).length}`);
+          for (const warning of result?.warnings ?? []) debugLog(`dev.reload warning: ${String(warning)}`);
+        })
+        .catch((error) => {
+          debugLog(`dev.reload reconcile failed: ${String(error?.message ?? error)}`);
+        })
+        .then(swap);
+    } catch (error) {
+      debugLog(`dev.reload dispatch failed: ${String(error?.message ?? error)}`);
+      swap();
+    }
+  }, 400);
+  return {
+    ok: true,
+    value: {
+      scheduled: true,
+      hmr: hmrReady ? 'scheduled' : 'unavailable',
+      client: clientReady ? 'scheduled' : 'unavailable',
+      version: MODULE_VERSION,
+      pid: process.pid,
+    },
+  };
 }
 
 const SUGGEST_MAX_INPUT = 24000;   // chars of context sent to the model
@@ -1643,6 +1726,882 @@ async function handleScRebaseAbort(payload) {
   }
 }
 
+// ---- shared terminals: Host-owned PTYs that every Session can see ----
+//
+// A long-running process (pnpm dev, java -jar, git pull …) started in one
+// Session's terminal is invisible to every other Session, so the user had to
+// re-run it per Session or paste logs by hand. A shared terminal is allocated
+// by this Host through the harness `subprocess` service
+// (ctx.subprocess.spawnTerminal — the primitive under the official terminal
+// controller) with NO Session owner: it lives until it exits, is closed, or
+// the Host exits. Any AI Session drives it through the global
+// shared_terminal_* tools (registerSharedTerminalTools); the person watches it
+// in the 共享终端 sidebar tab or a popup window.
+//
+// Transcript: a small line-model VT interpreter turns the ConPTY stream into
+// plain lines (CSI K/J/A/B/C/D/E/F/G/X/P/@ handled, other CSI/OSC/DCS
+// skipped, cursor-column overwrite semantics for \r redraws, wide/combining
+// glyph widths). Readers address LINES (sinceLine → toLine), so every Session
+// and every window keeps its own cursor; the ring keeps ST_MAX_LINES /
+// ST_MAX_CHARS.
+//
+// The registry rides on globalThis so a hot reload of this plugin adopts the
+// running shells instead of killing them; teardown never terminates them.
+
+const ST_REGISTRY_KEY = '__dshToolsSharedTerminals__';
+const ST_MAX = 8;                         // retained terminals (running + exited)
+const ST_MAX_LINES = 20000;               // transcript ring per terminal …
+const ST_MAX_CHARS = 2 * 1024 * 1024;     // … and its character cap
+const ST_EDIT_WINDOW = 64;                // recent lines a VT cursor may still redraw
+const ST_READ_MAX_LINES = 400;            // one read returns at most …
+const ST_READ_MAX_CHARS = 32 * 1024;      // … this many lines / characters
+const ST_INPUT_MAX = 16384;
+const ST_COLS = 200;
+const ST_ROWS = 40;
+const ST_GRACE_MS = 1500;
+const ST_TERM_TYPE = 'xterm-256color';
+const ST_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGTSTP', 'SIGHUP'];
+const ST_IDLE_MS = 400;                   // send: quiet period that ends a capture
+const ST_MAX_WAIT_MS = 60000;
+const ST_NAME_MAX = 40;
+
+let subprocessService = null;
+
+function stRegistry() {
+  let reg = globalThis[ST_REGISTRY_KEY];
+  if (reg === null || typeof reg !== 'object' || !(reg.terminals instanceof Map)) {
+    reg = { terminals: new Map(), seq: 0 };
+    globalThis[ST_REGISTRY_KEY] = reg;
+  }
+  // The newest module generation owns the pump code; listeners created by an
+  // older generation keep calling reg.append / reg.noteExit.
+  reg.append = stAppendOutput;
+  reg.noteExit = stNoteExit;
+  return reg;
+}
+
+function stFindOnPath(file) {
+  const path = process.env.PATH ?? process.env.Path ?? '';
+  for (const dir of path.split(';')) {
+    const clean = dir.replace(/^"+|"+$/g, '').trim();
+    if (clean === '') continue;
+    const candidate = join(clean, file);
+    try {
+      if (!statSync(candidate).isDirectory()) return candidate;
+    } catch { /* not here */ }
+  }
+  return null;
+}
+
+/** Interactive shell for a new shared terminal: pwsh → Windows PowerShell → cmd on win32, $SHELL elsewhere. */
+function stShell() {
+  if (process.platform === 'win32') {
+    const pwsh = stFindOnPath('pwsh.exe');
+    if (pwsh !== null) return { path: pwsh, args: ['-NoLogo'], kind: 'pwsh' };
+    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    try {
+      if (existsSync(powershell)) return { path: powershell, args: ['-NoLogo'], kind: 'powershell' };
+    } catch { /* fall through */ }
+    return { path: process.env.ComSpec ?? 'cmd.exe', args: [], kind: 'cmd' };
+  }
+  return {
+    path: process.env.SHELL || '/bin/sh',
+    args: process.platform === 'darwin' ? ['-l', '-i'] : ['-i'],
+    kind: 'posix',
+  };
+}
+
+function stResolveCwd(cwd) {
+  const text = typeof cwd === 'string' ? cwd.trim() : '';
+  if (text !== '' && isAbsolute(text)) {
+    try {
+      if (statSync(text).isDirectory()) return resolve(text);
+    } catch { /* fall through to home */ }
+  }
+  return homedir();
+}
+
+function stCleanName(name, fallback) {
+  const text = typeof name === 'string' ? name.replace(/[\r\n\t]/g, ' ').trim().slice(0, ST_NAME_MAX) : '';
+  return text === '' ? fallback : text;
+}
+
+function clampInt(value, min, max, fallback) {
+  const n = typeof value === 'number' ? Math.trunc(value) : NaN;
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+async function handleStCreate(payload) {
+  const reg = stRegistry();
+  if (subprocessService === null || typeof subprocessService.spawnTerminal !== 'function') {
+    return failure('st-unavailable', 'The Host subprocess service is not available, so shared terminals cannot be started.');
+  }
+  if (reg.terminals.size >= ST_MAX) {
+    return failure('st-limit', `At most ${ST_MAX} shared terminals can be kept; close one first.`, { max: ST_MAX });
+  }
+  const p = isRecord(payload) ? payload : {};
+  const shell = stShell();
+  const cwd = stResolveCwd(p.cwd);
+  let handle;
+  try {
+    handle = await subprocessService.spawnTerminal({
+      argv: [shell.path, ...shell.args],
+      cwd,
+      // Tombstones: an explicit undefined removes the ambient entry (childEnv),
+      // which is how ELECTRON_RUN_AS_NODE — set for the whole DSH Host — stops
+      // turning Electron apps launched here into bare Node processes.
+      env: { PAGER: 'cat', GIT_PAGER: 'cat', LESS: 'FRX', ELECTRON_RUN_AS_NODE: undefined },
+      rows: ST_ROWS,
+      cols: ST_COLS,
+      terminalType: ST_TERM_TYPE,
+      graceMs: ST_GRACE_MS,
+    });
+  } catch (error) {
+    return failure('st-spawn', `Could not start ${shell.path}: ${String(error?.message ?? error)}`);
+  }
+  reg.seq += 1;
+  const id = `T${reg.seq}`;
+  const now = Date.now();
+  const term = {
+    id, name: stCleanName(p.name, id),
+    cwd, shell, pid: handle.pid, cols: ST_COLS, rows: ST_ROWS, title: '',
+    createdAt: now, lastActivityAt: now, rev: 0,
+    lines: [''], startLine: 0, chars: 0,
+    // Transcript model of the screen: `screenTop` is the transcript index of
+    // screen row 1, so CUP / VPA sequences (PSReadLine redraws the input line
+    // with `ESC[<row>;<col>H` on every keystroke) land on the right line.
+    screenTop: 0, row: 0, col: 0,
+    state: 'running', exitCode: null, exitSignal: null, exitAt: null, error: null,
+    decoder: new StringDecoder('utf8'),
+    vt: 'text', vtPrev: 'text', vtParams: '', vtInter: '',
+    handle, unwatch: null,
+  };
+  reg.terminals.set(id, term);
+  stWatch(term);
+  debugLog(`st.create ${id} pid=${handle.pid} shell=${shell.path} cwd=${cwd}`);
+  return { ok: true, value: { terminal: stSummary(term) } };
+}
+
+function stWatch(term) {
+  const reg = stRegistry();
+  const { output } = term.handle;
+  const onData = (chunk) => {
+    try {
+      const text = term.decoder.write(chunk);
+      if (text !== '') reg.append(term, text);
+    } catch (error) { stSetError(term, error); }
+  };
+  const onEnd = () => {
+    try {
+      const tail = term.decoder.end();
+      if (tail !== '') reg.append(term, tail);
+    } catch { /* decoder already ended */ }
+  };
+  output.on('data', onData);
+  output.once('end', onEnd);
+  output.once('error', (error) => stSetError(term, error));
+  term.unwatch = () => {
+    output.off('data', onData);
+    output.off('end', onEnd);
+  };
+  void Promise.resolve(term.handle.done).then(
+    (outcome) => reg.noteExit(term, { exitCode: outcome?.exitCode ?? null, signal: outcome?.signal ?? null }),
+    (error) => reg.noteExit(term, { exitCode: null, signal: null, error: String(error?.message ?? error) }),
+  );
+}
+
+function stSetError(term, error) {
+  term.error = String(error?.message ?? error);
+  debugLog(`st.error ${term.id} ${term.error}`);
+}
+
+function stNoteExit(term, outcome) {
+  if (term.state !== 'running') return;
+  term.state = 'exited';
+  term.exitCode = outcome?.exitCode ?? null;
+  term.exitSignal = outcome?.signal ?? null;
+  term.exitAt = Date.now();
+  if (outcome?.error) term.error = String(outcome.error);
+  // The final partial line becomes a readable line of its own.
+  term.lines.push('');
+  term.row = term.lines.length - 1;
+  term.col = 0;
+  stTrim(term);
+  term.rev += 1;
+  debugLog(`st.exit ${term.id} code=${term.exitCode} signal=${term.exitSignal ?? '-'}`);
+}
+
+function stSummary(term) {
+  return {
+    id: term.id, name: term.name, cwd: term.cwd, pid: term.pid, shell: basename(term.shell.path),
+    cols: term.cols, rows: term.rows, title: term.title,
+    state: term.state, exitCode: term.exitCode, exitSignal: term.exitSignal, error: term.error,
+    createdAt: term.createdAt, lastActivityAt: term.lastActivityAt, exitAt: term.exitAt,
+    startLine: term.startLine, endLine: term.startLine + term.lines.length, chars: term.chars, rev: term.rev,
+  };
+}
+
+// ---- shared terminals: line-model VT interpreter ----
+//
+// The stream is a screen, not a transcript: progress bars rewrite the current
+// line with \r and erase sequences, and the shell may move the cursor up to
+// repaint a multi-line prompt. Modelling the screen as a list of lines with a
+// (row, col) cursor — where \n only steps down while the cursor sits inside the
+// repaint window and appends once it reaches the bottom — turns that into
+// readable text while keeping the old lines.
+
+function stCharWidth(ch) {
+  const code = ch.codePointAt(0);
+  if (code === 0x200b || code === 0x200c || code === 0x200d || code === 0xfe0f || code === 0xfe0e) return 0;
+  if (code >= 0x300 && code <= 0x36f) return 0;   // combining marks merge into the previous glyph
+  if (code === 0x1100 || (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f)
+    || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff)
+    || (code >= 0xfe30 && code <= 0xfe4f) || (code >= 0xff00 && code <= 0xff60)
+    || (code >= 0xffe0 && code <= 0xffe6) || (code >= 0x1f300 && code <= 0x1f64f)
+    || (code >= 0x1f900 && code <= 0x1f9ff) || (code >= 0x20000 && code <= 0x3fffd)) return 2;
+  return 1;
+}
+
+function stDisplayWidth(line) {
+  let width = 0;
+  for (const ch of line) width += stCharWidth(ch);
+  return width;
+}
+
+/**
+ * First glyph at or after column `col`: { index, column }. A glyph straddling
+ * `col` (its left cell is before col) is reported with its END column, so
+ * callers can blank it whole — a terminal cannot keep half a wide glyph.
+ */
+function stCut(line, col) {
+  let index = 0;
+  let column = 0;
+  for (const ch of line) {
+    const width = stCharWidth(ch);
+    if (column + width > col) {
+      if (column < col) column += width;
+      break;
+    }
+    column += width;
+    index += 1;
+  }
+  return { index, column };
+}
+
+/** The part of `line` left of column `col`, padded so that it is exactly `col` cells wide. */
+function stKeepBefore(line, col) {
+  const kept = line.slice(0, stCut(line, col).index);
+  return kept + ' '.repeat(Math.max(0, col - stDisplayWidth(kept)));
+}
+
+function stPut(term, ch) {
+  const width = stCharWidth(ch);
+  const line = term.lines[term.row] ?? '';
+  const col = term.col;
+  if (width === 0) {
+    // Combining mark / ZWJ / variation selector: merge into the glyph before col.
+    const cut = stCut(line, col);
+    if (cut.index > 0) stSetLine(term, line.slice(0, cut.index) + ch + line.slice(cut.index));
+    return;
+  }
+  const left = stKeepBefore(line, col);
+  const right = stCut(line, col + width);
+  stSetLine(term, left + ch + ' '.repeat(Math.max(0, right.column - col - width)) + line.slice(right.index));
+  term.col = col + width;
+}
+
+function stSetLine(term, value) {
+  term.chars += value.length - (term.lines[term.row] ?? '').length;
+  term.lines[term.row] = value;
+}
+
+function stNewLine(term) {
+  if (term.row < term.screenTop + term.rows - 1) {
+    // Still inside the screen (or the cursor was moved up): only step down.
+    term.row += 1;
+    while (term.lines.length <= term.row) term.lines.push('');
+  } else {
+    term.lines.push('');                     // bottom row: the screen scrolls
+    term.screenTop += 1;
+    term.row = term.lines.length - 1;
+  }
+  term.col = 0;
+  stTrim(term);
+}
+
+let stTrimSerial = 0;
+
+function stTrim(term) {
+  let dropped = 0;
+  while (term.lines.length > ST_EDIT_WINDOW + 1 && (term.lines.length > ST_MAX_LINES || term.chars > ST_MAX_CHARS)) {
+    term.chars -= term.lines[0].length;
+    term.lines.shift();
+    term.startLine += 1;
+    dropped += 1;
+  }
+  if (dropped > 0) {
+    term.row = Math.max(term.row - dropped, 0);
+    term.screenTop = Math.max(term.screenTop - dropped, 0);
+  }
+  // chars drifts when erase sequences blank lines; recompute it now and then.
+  if (dropped > 0 && (stTrimSerial += 1) % 500 === 0) {
+    term.chars = term.lines.reduce((sum, line) => sum + line.length, 0);
+  }
+}
+
+function stAppendOutput(term, text) {
+  for (const ch of text) {
+    if (term.vt !== 'text') { stVtControl(term, ch); continue; }
+    if (ch === '\x1b') { term.vt = 'esc'; term.vtParams = ''; term.vtInter = ''; continue; }
+    const code = ch.codePointAt(0);
+    if (code === 10 || code === 11 || code === 12) { stNewLine(term); continue; }
+    if (code === 13) { term.col = 0; continue; }
+    if (code === 8) { term.col = Math.max(0, term.col - 1); continue; }
+    if (code === 9) { do { stPut(term, ' '); } while (term.col % 8 !== 0); continue; }
+    if (code < 0x20 || code === 0x7f) continue;
+    stPut(term, ch);
+  }
+  term.lastActivityAt = Date.now();
+  term.rev += 1;
+}
+
+function stVtControl(term, ch) {
+  switch (term.vt) {
+    case 'esc':
+      if (ch === '[') { term.vt = 'csi'; term.vtParams = ''; term.vtInter = ''; return; }
+      if (ch === ']') { term.vt = 'osc'; term.vtParams = ''; return; }
+      if (ch === 'P' || ch === 'X' || ch === '^' || ch === '_') { term.vt = 'str'; term.vtParams = ''; return; }
+      if (ch !== '\x1b') term.vt = 'text';    // ESC c/D/M/7/8/( ) … : ignored, back to text
+      return;
+    case 'csi': {
+      const code = ch.charCodeAt(0);
+      if (code >= 0x30 && code <= 0x3f) { if (term.vtParams.length < 32) term.vtParams += ch; return; }
+      if (code >= 0x20 && code <= 0x2f) { if (term.vtInter.length < 8) term.vtInter += ch; return; }
+      term.vt = 'text';
+      if (code >= 0x40 && code <= 0x7e && term.vtInter === '') stVtExecute(term, ch, term.vtParams);
+      return;
+    }
+    case 'osc': case 'str':
+      if (ch === '\x07') { stVtString(term); return; }
+      if (ch === '\x1b') { term.vtPrev = term.vt; term.vt = 'st-esc'; return; }
+      if (term.vt === 'osc' && term.vtParams.length < 256) term.vtParams += ch;
+      return;
+    case 'st-esc':
+      if (ch === '\\') { stVtString(term); return; }
+      if (ch === '\x1b') return;             // still waiting for the terminator
+      term.vt = term.vtPrev;
+      if (term.vt === 'osc' && term.vtParams.length < 256) term.vtParams += ch;
+      return;
+    default:
+      term.vt = 'text';
+  }
+}
+
+function stVtString(term) {
+  const params = term.vtParams;
+  // Reached via BEL (still in "osc") or via ESC \ (waiting in "st-esc").
+  const isTitle = term.vt === 'osc' || term.vtPrev === 'osc';
+  term.vt = 'text';
+  if (isTitle && (params.startsWith('0;') || params.startsWith('2;'))) {
+    const title = params.slice(2).trim();
+    if (title !== '') term.title = title.slice(0, 200);
+  }
+}
+
+function stVtParams(raw, count, dflt) {
+  const parts = raw.replace(/^[?<=>]/, '').split(';');
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const n = Number.parseInt(parts[i] ?? '', 10);
+    out.push(Number.isFinite(n) ? n : dflt);
+  }
+  return out;
+}
+
+/** Transcript index of 1-based screen row `screenRow`, padding the transcript when the row is below the text so far. */
+function stRowOf(term, screenRow) {
+  const clamped = Math.min(Math.max(1, screenRow), Math.max(1, term.rows));
+  const index = term.screenTop + clamped - 1;
+  while (term.lines.length <= index) term.lines.push('');
+  return index;
+}
+
+function stVtExecute(term, final, raw) {
+  const top = term.screenTop;
+  const bottom = term.screenTop + Math.max(1, term.rows) - 1;
+  const n = Math.max(1, stVtParams(raw, 1, 1)[0]);
+  const line = () => term.lines[term.row] ?? '';
+  switch (final) {
+    case 'K': {
+      const [mode] = stVtParams(raw, 1, 0);
+      const current = line();
+      if (mode === 1) { const cut = stCut(current, term.col); stSetLine(term, ' '.repeat(cut.column) + current.slice(cut.index)); }
+      else if (mode === 2) stSetLine(term, '');
+      else stSetLine(term, stKeepBefore(current, term.col));
+      return;
+    }
+    case 'J': {
+      const [mode] = stVtParams(raw, 1, 0);
+      if (mode === 0) {
+        stSetLine(term, stKeepBefore(line(), term.col));
+        for (let r = term.row + 1; r <= bottom; r++) { term.chars -= (term.lines[r] ?? '').length; term.lines[r] = ''; }
+      } else {
+        // ED 2/3 "clear screen": keep the transcript, start a fresh page whose
+        // row 1 is where the cursor will be homed to by the following CUP.
+        if (line() !== '') stNewLine(term);
+        term.screenTop = term.row;
+      }
+      return;
+    }
+    case 'A': term.row = Math.max(top, term.row - n); return;
+    case 'B': term.row = stRowOf(term, term.row - term.screenTop + 1 + n); return;
+    case 'C': term.col += n; return;
+    case 'D': term.col = Math.max(0, term.col - n); return;
+    case 'E': term.row = stRowOf(term, term.row - term.screenTop + 1 + n); term.col = 0; return;
+    case 'F': term.row = Math.max(top, term.row - n); term.col = 0; return;
+    case 'G': case '`': term.col = Math.max(0, n - 1); return;
+    case 'H': case 'f': {   // CUP: absolute 1-based screen row;column
+      const [screenRow, screenCol] = stVtParams(raw, 2, 1);
+      term.row = stRowOf(term, screenRow);
+      term.col = Math.max(0, Math.min(screenCol, Math.max(1, term.cols)) - 1);
+      return;
+    }
+    case 'd': term.row = stRowOf(term, n); return;   // VPA: row only
+    case 'X': {   // ECH: blank n cells from the cursor
+      const current = line();
+      const right = stCut(current, term.col + n);
+      stSetLine(term, stKeepBefore(current, term.col) + ' '.repeat(Math.max(0, right.column - term.col)) + current.slice(right.index));
+      return;
+    }
+    case 'P': {   // DCH: delete n cells
+      const current = line();
+      stSetLine(term, stKeepBefore(current, term.col) + current.slice(stCut(current, term.col + n).index));
+      return;
+    }
+    case '@': {   // ICH: insert n blank cells
+      const current = line();
+      const cut = stCut(current, term.col);
+      stSetLine(term, stKeepBefore(current, term.col) + ' '.repeat(n) + current.slice(cut.index));
+      return;
+    }
+    default: return;   // m (colour), h/l (modes), r, S, T, L, M, n, s, u, t … ignored
+  }
+}
+
+// ---- shared terminals: reads, input and control ----
+
+/** Lines [sinceLine, end) bounded to the NEWEST maxLines / maxChars; `from` tells where the slice really starts. */
+function stSlice(term, sinceLine, maxLines, maxChars) {
+  const end = term.startLine + term.lines.length;
+  const wanted = Number.isFinite(sinceLine) ? Math.trunc(sinceLine) - term.startLine : term.lines.length;
+  let index = Math.min(Math.max(wanted, 0), term.lines.length);
+  let used = 0;
+  let count = 0;
+  for (let i = term.lines.length - 1; i >= index; i--) {
+    const cost = (term.lines[i]?.length ?? 0) + 1;
+    if (count >= maxLines || used + cost > maxChars) break;
+    used += cost;
+    count += 1;
+  }
+  const startIndex = term.lines.length - count;
+  return {
+    from: term.startLine + startIndex,
+    toLine: end,
+    lines: term.lines.slice(startIndex),
+    // Older lines existed but are not in the slice: either the ring already
+    // dropped them (wanted < 0 with a non-zero startLine) or the budget cut them.
+    truncated: (wanted < 0 && term.startLine > 0) || startIndex > index,
+  };
+}
+
+function stKnownIds() {
+  return [...stRegistry().terminals.keys()];
+}
+
+function stRequire(payload) {
+  const id = isRecord(payload) && typeof payload.id === 'string' ? payload.id.trim() : '';
+  return id === '' ? null : (stRegistry().terminals.get(id) ?? null);
+}
+
+const ST_NOT_FOUND = () => failure('st-not-found', 'A valid shared terminal id is required.', { known: stKnownIds() });
+
+function handleStList() {
+  const terminals = [...stRegistry().terminals.values()].map(stSummary);
+  return { ok: true, value: { terminals, max: ST_MAX, available: subprocessService !== null } };
+}
+
+function handleStRename(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  term.name = stCleanName(payload.name, term.name);
+  debugLog(`st.rename ${term.id} -> ${term.name}`);
+  return { ok: true, value: { terminal: stSummary(term) } };
+}
+
+function handleStRead(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  const p = isRecord(payload) ? payload : {};
+  const lines = clampInt(p.lines, 1, ST_MAX_LINES, ST_READ_MAX_LINES);
+  const maxChars = clampInt(p.maxChars, 256, 4 * 1024 * 1024, ST_READ_MAX_CHARS);
+  const end = term.startLine + term.lines.length;
+  const since = Number.isFinite(p.sinceLine) ? Math.trunc(p.sinceLine) : end - lines;
+  return { ok: true, value: { terminal: stSummary(term), ...stSlice(term, since, lines, maxChars) } };
+}
+
+function stMatch(term, sinceLine, until) {
+  const text = stSlice(term, sinceLine, ST_MAX_LINES, ST_MAX_CHARS).lines.join('\n');
+  return text.toLowerCase().includes(String(until).toLowerCase());
+}
+
+function stSleep(ms) {
+  return new Promise((resolve) => { setTimeout(resolve, ms); });
+}
+
+/**
+ * Resolve once the terminal is quiet (no output for idleMs), `until` matches,
+ * it exits, or the deadline passes.
+ */
+async function stSettle(term, sinceLine, { waitMs, idleMs = ST_IDLE_MS, until = null }) {
+  const budget = clampInt(waitMs, 0, ST_MAX_WAIT_MS, 8000);
+  const started = Date.now();
+  const deadline = started + budget;
+  let lastRev = term.rev;
+  let quietSince = started;
+  let matched = false;
+  let quiet = false;
+  for (;;) {
+    if (term.state !== 'running') break;
+    if (until !== null && stMatch(term, sinceLine, until)) { matched = true; break; }
+    const now = Date.now();
+    if (now >= deadline) break;
+    await stSleep(Math.min(80, deadline - now));
+    if (term.rev !== lastRev) { lastRev = term.rev; quietSince = Date.now(); }
+    if (until === null && Date.now() - quietSince >= idleMs && Date.now() - started >= 250) { quiet = true; break; }
+  }
+  const timedOut = !matched && term.state === 'running' && !quiet;
+  return { matched, timedOut };
+}
+
+function stCaptureValue(term, sinceLine, extra) {
+  const slice = stSlice(term, sinceLine, ST_READ_MAX_LINES, ST_READ_MAX_CHARS);
+  return {
+    id: term.id, name: term.name, state: term.state, exitCode: term.exitCode,
+    fromLine: slice.from, toLine: slice.toLine, truncated: slice.truncated,
+    text: slice.lines.join('\n'),
+    ...extra,
+  };
+}
+
+async function handleStSend(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  if (term.state !== 'running') {
+    return failure('st-exited', `Terminal ${term.id} has already exited (code ${term.exitCode ?? 'n/a'}); open a new one.`);
+  }
+  const p = isRecord(payload) ? payload : {};
+  const input = typeof p.input === 'string' ? p.input.slice(0, ST_INPUT_MAX) : '';
+  if (input === '') return failure('bad-request', 'A non-empty input is required.');
+  const sinceLine = term.startLine + term.lines.length;
+  let captureFrom = sinceLine;
+  let matchFrom = sinceLine;
+  if (p.source === 'ai') {
+    // Attribution marker: the person sees which Session drove the terminal. It
+    // is spliced in ABOVE the cursor's line (not appended below it), so the
+    // screen-row mapping stays valid and the shell's own echo of the command
+    // lands on its prompt line right after the marker.
+    captureFrom = stInsertMarker(term, `[AI ${String(p.label ?? 'session').slice(0, 16)}] ${input.trimEnd()}`);
+    matchFrom = captureFrom + 1;
+  }
+  const text = p.enter === false || input.endsWith('\n') || input.endsWith('\r') ? input : `${input}\r`;
+  try {
+    await term.handle.write(text);
+  } catch (error) {
+    return failure('st-write', `Could not write to ${term.id}: ${String(error?.message ?? error)}`);
+  }
+  term.lastActivityAt = Date.now();
+  if (p.wait === false) return { ok: true, value: { id: term.id, sinceLine: captureFrom, rev: term.rev } };
+  const until = typeof p.until === 'string' && p.until.trim() !== '' ? p.until.trim() : null;
+  // `until` is looked for after the marker (the marker echoes the input text).
+  const { matched, timedOut } = await stSettle(term, until === null ? sinceLine : matchFrom, { waitMs: p.waitMs, until });
+  return { ok: true, value: stCaptureValue(term, captureFrom, { matched, timedOut }) };
+}
+
+/** Splice an attribution line into the transcript above the cursor line. Returns that line's number. */
+function stInsertMarker(term, text) {
+  const index = Math.min(Math.max(0, term.row), term.lines.length);
+  term.lines.splice(index, 0, text);
+  term.chars += text.length;
+  term.row = index + 1;
+  if (term.screenTop >= index) term.screenTop += 1;
+  term.lastActivityAt = Date.now();
+  term.rev += 1;
+  return term.startLine + index;
+}
+
+async function handleStWait(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  const p = isRecord(payload) ? payload : {};
+  const end = term.startLine + term.lines.length;
+  const sinceLine = Number.isFinite(p.sinceLine) ? Math.trunc(p.sinceLine) : Math.max(term.startLine, end - 50);
+  const until = typeof p.until === 'string' && p.until.trim() !== '' ? p.until.trim() : null;
+  const { matched, timedOut } = await stSettle(term, sinceLine, { waitMs: p.waitMs, until });
+  return { ok: true, value: stCaptureValue(term, sinceLine, { matched, timedOut }) };
+}
+
+async function handleStSignal(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  if (term.state !== 'running') return failure('st-exited', `Terminal ${term.id} has already exited.`);
+  const signal = typeof payload?.signal === 'string' ? payload.signal.toUpperCase() : 'SIGINT';
+  if (!ST_SIGNALS.includes(signal)) return failure('bad-request', `signal must be one of ${ST_SIGNALS.join(', ')}.`);
+  try {
+    await term.handle.signalForeground(signal);
+  } catch (error) {
+    return failure('st-signal', String(error?.message ?? error));
+  }
+  debugLog(`st.signal ${term.id} ${signal}`);
+  return { ok: true, value: { id: term.id, signal } };
+}
+
+async function handleStResize(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  const cols = clampInt(payload?.cols, 20, 500, term.cols);
+  const rows = clampInt(payload?.rows, 5, 200, term.rows);
+  if (term.state === 'running') {
+    try {
+      await term.handle.resize(cols, rows);
+    } catch (error) {
+      return failure('st-resize', String(error?.message ?? error));
+    }
+  }
+  term.cols = cols;
+  term.rows = rows;
+  return { ok: true, value: { id: term.id, cols, rows } };
+}
+
+async function handleStClose(payload) {
+  const term = stRequire(payload);
+  if (term === null) return ST_NOT_FOUND();
+  try {
+    if (term.state === 'running') await term.handle.terminate();
+  } catch (error) { stSetError(term, error); }
+  try { term.unwatch?.(); } catch { /* already detached */ }
+  stRegistry().terminals.delete(term.id);
+  debugLog(`st.close ${term.id}`);
+  return { ok: true, value: { id: term.id } };
+}
+
+// ---- shared terminals: global tools + system-prompt guidance ----
+
+const SHARED_TERMINAL_GUIDANCE = [
+  'Shared terminals (shared_terminal_* tools) are Host-owned interactive shells that no Session owns: every Session and the person (共享终端 tab / popup window) sees the same live terminal, and processes keep running when the Session that started them ends.',
+  'Start long-running services (dev servers, watchers, java -jar, tunnels) in a shared terminal instead of run_in_background, then tell the user the terminal id/name so anyone can watch it. Anything that needs a tty (prompts, passwords, interactive menus) also belongs here.',
+  'shared_terminal_send returns the output produced after your input (it waits for the shell to go quiet; waitMs/until tune that). For later output call shared_terminal_read with sinceLine = the toLine you received, or shared_terminal_wait until a pattern appears. Inputs you send are logged with your Session id in the transcript the user sees; never send secrets.',
+].join('\n');
+
+function stToolText(value) {
+  return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }];
+}
+
+function stToolError(result) {
+  const error = new Error(result.error.message);
+  error.code = result.error.code;
+  return error;
+}
+
+const ST_TERMINAL_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true }, name: { type: 'string', required: true }, cwd: { type: 'string', required: true },
+    shell: { type: 'string', required: true }, state: { type: 'string', required: true }, exitCode: { type: 'json' },
+    startLine: { type: 'integer', required: true }, endLine: { type: 'integer', required: true },
+  },
+};
+
+const ST_OUTPUT_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true }, name: { type: 'string', required: true }, state: { type: 'string', required: true },
+    exitCode: { type: 'json' }, fromLine: { type: 'integer', required: true }, toLine: { type: 'integer', required: true },
+    truncated: { type: 'boolean', required: true }, matched: { type: 'boolean', required: true }, timedOut: { type: 'boolean', required: true },
+    text: { type: 'string', required: true },
+  },
+};
+
+async function registerSharedTerminalTools(serviceCtx, log) {
+  let defineTool = (options) => options;   // fallback: the runtime registry validates the shape itself
+  try {
+    ({ defineTool } = await import('@deepseek-ai/dsh-tools'));
+  } catch (error) {
+    log(`[dsh-tools] @deepseek-ai/dsh-tools not importable, registering plain tool definitions: ${error?.message ?? error}`, 'warn');
+  }
+  const str = (description) => ({ type: 'string', description });
+  const reqStr = (description) => ({ type: 'string', required: true, description });
+  const int = (description) => ({ type: 'integer', description });
+  const idParam = reqStr('Shared terminal id, e.g. "T1" (see shared_terminal_list).');
+  const render = (_args, value) => stToolText(value);
+  const present = (title, kind) => () => ({ card: 'generic', title, kind });
+  const sessionLabel = (exec) => String(exec?.agent?.id ?? 'session').replace(/^session-/, '').slice(0, 8);
+  const disposers = [];
+  const register = (definition) => { disposers.push(serviceCtx.tools.register(defineTool(definition))); };
+
+  if (serviceCtx.systemPrompt && typeof serviceCtx.systemPrompt.section === 'function') {
+    serviceCtx.systemPrompt.section({ name: 'tool:shared-terminal', order: 110, text: SHARED_TERMINAL_GUIDANCE });
+  }
+
+  register({
+    name: 'shared_terminal_list',
+    description: 'List the shared terminals (Host-owned shells every Session can use): id, name, cwd, running/exited.',
+    parameters: {},
+    output: { schema: { type: 'object', additionalProperties: false, properties: { terminals: { type: 'array', required: true, items: { type: 'json' } } } }, render },
+    isConcurrencySafe: () => true,
+    presentCall: present('List shared terminals', 'read'),
+    async execute() {
+      return { terminals: handleStList().value.terminals };
+    },
+  });
+
+  register({
+    name: 'shared_terminal_open',
+    description: 'Open a new shared terminal (interactive shell that lives until closed or the Host exits). Prefer it over run_in_background for dev servers and other long-running processes; tell the user the returned id/name.',
+    parameters: {
+      name: str(`Short label (default T<n>), e.g. "aicx-dev". Max ${ST_NAME_MAX} chars.`),
+      cwd: str('Absolute working directory for the shell (default: the user\'s home directory).'),
+    },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { terminal: ST_TERMINAL_SCHEMA, hint: { type: 'string', required: true } } }, render },
+    presentCall: (args) => ({ card: 'generic', title: `Open shared terminal ${typeof args?.name === 'string' ? args.name : ''}`.trim(), kind: 'write' }),
+    async execute(args) {
+      const result = await handleStCreate({ name: args.name, cwd: args.cwd });
+      if (result.ok !== true) throw stToolError(result);
+      const { id } = result.value.terminal;
+      return {
+        terminal: result.value.terminal,
+        hint: `Use shared_terminal_send { id: "${id}", input: "<command>" } to run commands (it returns the new output), shared_terminal_read { id, sinceLine } for later output, shared_terminal_signal for Ctrl+C, shared_terminal_close to end it.`,
+      };
+    },
+  });
+
+  register({
+    name: 'shared_terminal_read',
+    description: 'Read the plain-text transcript of a shared terminal: the newest lines, or everything after sinceLine. Returns fromLine/toLine — pass toLine back as sinceLine to fetch only newer output.',
+    parameters: {
+      id: idParam,
+      lines: int(`Number of newest lines to return when sinceLine is absent (default ${ST_READ_MAX_LINES}, max ${ST_MAX_LINES}).`),
+      sinceLine: int('Return lines from this index (the toLine of an earlier read) instead of the newest lines.'),
+    },
+    output: { schema: ST_OUTPUT_SCHEMA, render },
+    isConcurrencySafe: () => true,
+    presentCall: (args) => ({ card: 'generic', title: `Read shared terminal ${typeof args?.id === 'string' ? args.id : ''}`.trim(), kind: 'read' }),
+    async execute(args) {
+      const result = handleStRead(args);
+      if (result.ok !== true) throw stToolError(result);
+      const { id, name, state, exitCode } = result.value.terminal;
+      return { id, name, state, exitCode, fromLine: result.value.from, toLine: result.value.to, truncated: result.value.truncated, matched: false, timedOut: false, text: result.value.lines.join('\n') };
+    },
+  });
+
+  register({
+    name: 'shared_terminal_send',
+    description: 'Type input into a shared terminal (a trailing Enter is added unless the input ends with a newline) and return the output it produced. Waits until the shell goes quiet or waitMs passes; use until to wait for a marker (e.g. "Local:" or "BUILD SUCCESS").',
+    parameters: {
+      id: idParam,
+      input: reqStr('Text to type, e.g. "pnpm dev". Multi-line input is allowed; it is logged with your Session id in the transcript the user sees.'),
+      waitMs: int(`Max wait for output after the input, 0-${ST_MAX_WAIT_MS} (default 8000). The call returns earlier once the shell is quiet.`),
+      until: str('Return as soon as output after the input contains this text (case-insensitive).'),
+    },
+    output: { schema: ST_OUTPUT_SCHEMA, render },
+    presentCall: (args) => ({ card: 'generic', title: `Send to shared terminal ${typeof args?.id === 'string' ? args.id : ''}: ${typeof args?.input === 'string' ? args.input.slice(0, 80) : ''}`, kind: 'write' }),
+    async execute(args, exec) {
+      const result = await handleStSend({ id: args.id, input: args.input, waitMs: args.waitMs, until: args.until, source: 'ai', label: sessionLabel(exec) });
+      if (result.ok !== true) throw stToolError(result);
+      return result.value;
+    },
+  });
+
+  register({
+    name: 'shared_terminal_wait',
+    description: 'Wait until a shared terminal prints text matching `until` (case-insensitive), exits, or waitMs passes; returns the output seen meanwhile. Use it to follow a dev server until it is ready.',
+    parameters: {
+      id: idParam,
+      until: reqStr('Text to wait for, e.g. "Local:" or "Listening on".'),
+      waitMs: int(`Max wait 0-${ST_MAX_WAIT_MS} (default 30000).`),
+      sinceLine: int('Only look at output after this line index (default: the last 50 lines).'),
+    },
+    output: { schema: ST_OUTPUT_SCHEMA, render },
+    presentCall: (args) => ({ card: 'generic', title: `Wait on shared terminal ${typeof args?.id === 'string' ? args.id : ''}`, kind: 'read' }),
+    async execute(args) {
+      const result = await handleStWait({ id: args.id, until: args.until, waitMs: args.waitMs, sinceLine: args.sinceLine });
+      if (result.ok !== true) throw stToolError(result);
+      return result.value;
+    },
+  });
+
+  register({
+    name: 'shared_terminal_signal',
+    description: 'Send a signal to the foreground process of a shared terminal — SIGINT (default) is Ctrl+C.',
+    parameters: {
+      id: idParam,
+      signal: str(`One of ${ST_SIGNALS.join(', ')} (default SIGINT; SIGTSTP/SIGHUP are not available on Windows).`),
+    },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string', required: true }, signal: { type: 'string', required: true } } }, render },
+    presentCall: (args) => ({ card: 'generic', title: `${typeof args?.signal === 'string' ? args.signal : 'SIGINT'} shared terminal ${typeof args?.id === 'string' ? args.id : ''}`, kind: 'write' }),
+    async execute(args) {
+      const result = await handleStSignal({ id: args.id, signal: args.signal });
+      if (result.ok !== true) throw stToolError(result);
+      return result.value;
+    },
+  });
+
+  register({
+    name: 'shared_terminal_close',
+    description: 'Close a shared terminal (terminates its shell and everything running in it) and drop its transcript.',
+    parameters: { id: idParam },
+    output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string', required: true } } }, render },
+    presentCall: (args) => ({ card: 'generic', title: `Close shared terminal ${typeof args?.id === 'string' ? args.id : ''}`, kind: 'write' }),
+    async execute(args) {
+      const result = await handleStClose({ id: args.id });
+      if (result.ok !== true) throw stToolError(result);
+      return result.value;
+    },
+  });
+
+  return () => { for (const dispose of disposers.splice(0)) { try { dispose(); } catch { /* already gone */ } } };
+}
+
+/**
+ * Register the shared_terminal_* tools. The tools service is optional: this
+ * Host half must keep loading (RPC legs, 资源控制, settings) when the harness
+ * build has no `tools` service, so registration rides its own inject fiber.
+ */
+function captureToolServices(ctx, log) {
+  let disposed = false;
+  let stopTools = null;
+  try {
+    if (typeof ctx?.inject !== 'function') return () => {};
+    // Named function (fn.name = 'tools') so the child fiber gets a unique
+    // plugin name inside the group, like captureService below.
+    const applyTools = { tools: (serviceCtx) => {
+      registerSharedTerminalTools(serviceCtx, log)
+        .then((dispose) => { if (disposed) dispose(); else stopTools = dispose; })
+        .catch((error) => { log(`[dsh-tools] shared terminal tools not registered: ${error?.message ?? error}`, 'warn'); });
+      return () => { stopTools?.(); stopTools = null; };
+    } }.tools;
+    const fiber = ctx.inject(['tools', 'systemPrompt'], applyTools);
+    return () => {
+      disposed = true;
+      try { fiber?.dispose(); } catch { /* already disposed */ }
+      stopTools?.();
+      stopTools = null;
+    };
+  } catch (error) {
+    log(`[dsh-tools] tools fiber not started: ${error?.message ?? error}`, 'warn');
+    return () => {};
+  }
+}
+
 // ---- usage: per-day token usage aggregation (sidebar "today" widget) ----
 //
 // Semantics mirror dsh-token-meter's `tokenUsage` projection (stateVersion 2)
@@ -2182,6 +3141,11 @@ export function apply(ctx) {
     sessionQueryService = service;
     resetUsageState(); // new Host generation: no stale cross-day aggregates
   }, () => { sessionQueryService = null; }, log);
+  // v0.10.0: shared terminals ride the harness subprocess service (PTY
+  // primitive); the shared_terminal_* tools live on their own tools fiber.
+  const stopSubprocess = captureService(ctx, 'subprocess', (service) => { subprocessService = service; }, () => { subprocessService = null; }, log);
+  const stopClientModules = captureService(ctx, 'clientModules', (service) => { clientModulesService = service; }, () => { clientModulesService = null; }, log);
+  const stopTools = captureToolServices(ctx, log);
   // v0.9.0: the auto suggested reply drafts from the LOGGED assistant text, so
   // subscribe to the Session event feed (turn/end). Events need no `inject`.
   let stopSessionEvents = () => {};
@@ -2201,7 +3165,7 @@ export function apply(ctx) {
   // still answered by the v0.6.0 fiber across three "hot" updates). Register
   // the real hook when present; keep the return value for bare test stubs.
   let tornDown = false;
-  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopFetch, stopRoute];
+  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopTools, stopSubprocess, stopClientModules, stopFetch, stopRoute];
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;
@@ -2213,6 +3177,9 @@ export function apply(ctx) {
     for (const session of scProcSessions.values()) {
       try { killScProcTree(session, 'teardown'); } catch { /* already gone */ }
     }
+    // Shared terminals are deliberately NOT killed here: they belong to the
+    // Host, not to this plugin generation, and the next generation adopts
+    // them through the globalThis registry. They die with the Host.
     for (const stop of stops) {
       try { stop(); } catch { /* already gone */ }
     }

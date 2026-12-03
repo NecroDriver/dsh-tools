@@ -23,8 +23,9 @@ plugin_manager remove_bundle   target=dsh-tools
 plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 ```
 
-With HMR enabled the new version goes live without restarting the app; press F5
-once so the page loads the new client code. Every release is tagged
+With HMR enabled the new version goes live without restarting the app: a saved
+`client.js` is remounted in every open window within ~0.5 s (or use 更多 →
+重载插件 to force it). Every release is tagged
 (`v0.9.3`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
@@ -35,11 +36,17 @@ A **更多 / More** button in the Windows caption bar (the strip at the top of t
 window that renders **应用** and **编辑**), with a dropdown that offers two
 actions:
 
-- **重载插件 / Reload plugins** — hot-reloads installed plugin code through the
-  Host's `hmr` service (`reconcileProfile()`): DSH recomposes the profile and
-  replaces running plugins whose files changed on disk. Sessions keep running;
-  the menu confirms success by watching the module version reported by
-  `dev.ping` change. UI (client) code fully lands after a page refresh (F5).
+- **重载插件 / Reload plugins** — reloads both halves of a plugin without an app
+  restart. The Host runs its `hmr` service (`reconcileProfile()`): DSH recomposes
+  the profile and replaces running plugins whose backend files changed on disk.
+  Then the plugin's browser bundle (`client.js`) is republished through
+  `clientModules.rebuilt()` — its file is touched so the artifact revision
+  changes — and every open window remounts the UI with the latest code and fresh
+  plugin state. That is the desktop equivalent of F5, which the Electron shell
+  does not offer. Sessions and shared terminals keep running. If the Host cannot
+  hot-swap the bundle, or the swap never arrives within a few seconds, the page
+  reloads itself as a fallback. (Changed bundles also swap automatically within
+  ~0.5 s of saving, so the button is only needed to force a remount.)
 - **重启 DSH / Restart DSH** — restarts immediately: no confirmation dialog;
   the ⚠ hint on the item warns that running tasks will be interrupted. It stops
   the DeepSeek Harness desktop app (the Electron shell and its Host process) and
@@ -213,6 +220,42 @@ is cached per session for 30 minutes (re-renders and retries never re-bill the
 model), and subagent sessions are skipped. Switch it off in Tools settings with
 **AI 回复结束后自动生成灰色意向回复 / Auto suggested reply**.
 
+### 10. Shared terminals (right sidebar「共享终端」tab + popup window)
+
+Host-owned interactive shells (real PTYs via the harness `subprocess` service) that
+belong to **no Session**: start `pnpm dev`, `java -jar`, a watcher, `git pull` … once,
+and every Session — past, present and future — can see the output and type into it.
+Nothing is copied around by hand and the process does not die with the Session that
+started it (only with the Host).
+
+- **Person**: open the right sidebar tab「共享终端」→ **新建终端** (name optional, cwd
+  defaults to the current Session's workspace; Windows shell = `pwsh.exe` when on
+  PATH, else Windows PowerShell). The console follows the live transcript; the input
+  box sends a line, **Ctrl+C** interrupts, **弹出窗口** opens the same terminal in a
+  separate kiosk window (`?dsh-tools-st=T1`), **关闭** kills the shell tree.
+- **AI (any Session)** — global tools, registered with a short system-prompt note:
+  `shared_terminal_list` · `shared_terminal_open { name?, cwd? }` ·
+  `shared_terminal_send { id, input, waitMs?, until? }` (writes the line + Enter,
+  returns the new output once the terminal is quiet / `until` matched — like a
+  blocking shell command) · `shared_terminal_read { id, lines?, sinceLine? }` ·
+  `shared_terminal_wait { id, until, waitMs?, sinceLine? }` ·
+  `shared_terminal_signal { id, signal? }` · `shared_terminal_close { id }`.
+  Example: "在 T1 里跑 pnpm dev，等到出现 Local: 再告诉我地址" works from any
+  Session. Every AI-typed line is preceded in the transcript by an attribution
+  marker `[AI <session8>] <input>`, so the person always sees who drove the terminal.
+- Reads are **line-addressed** (`from`/`toLine`, `sinceLine` cursor), transcripts are
+  capped (20 000 lines / 2 MiB per terminal, newest kept), at most 8 terminals live at
+  once, and the registry lives on `globalThis` so a plugin reload (titlebar ↻ or
+  `dev.reconcile`) **keeps running shells** — only a Host restart ends them.
+- The transcript is produced by a small line-model VT interpreter (CSI/OSC stripped,
+  cursor moves / erase-line / CUP redraws applied, wide CJK = 2 cells) because
+  PSReadLine repaints the input line on every keystroke with absolute `ESC[row;colH`.
+  Shell env: `PAGER`/`GIT_PAGER=cat`, `LESS=FRX`, and `ELECTRON_RUN_AS_NODE` is
+  removed so Electron apps started from the shell open a window instead of
+  degrading to plain Node.
+- Settings → Tools → **右侧栏「共享终端」页签** hides the tab only; the tools stay
+  available to the AI.
+
 ## How it works
 
 - The Client half waits for the preload-owned caption menubar
@@ -294,6 +337,23 @@ model), and subagent sessions are skipped. Switch it off in Tools settings with
   with an unchanged cwd (StrictMode double-invoke, an HMR re-apply) does not
   re-open a group the user has since collapsed, while a new cwd resets the
   map and opens the first repo of the new list.
+- Shared terminals (v0.10.0): `apply` captures the harness `subprocess` service
+  (`ctx.inject(['subprocess'])`, absent → the tab reports `st-unavailable`) and a
+  `tools` + `systemPrompt` fiber; `st.create` spawns the shell with
+  `subprocess.spawnTerminal({ argv: [shell, '-NoLogo'], cwd, env, rows: 40,
+  cols: 200, terminalType: 'xterm-256color', graceMs: 1500 })` and pipes the
+  UTF-8 `output` stream through a StringDecoder + line-model VT interpreter into
+  a per-terminal transcript (`lines`, `screenTop`, cursor). All `st.*` RPCs and
+  the seven `shared_terminal_*` tools operate on the same registry
+  (`globalThis.__dshToolsSharedTerminals__`), so a reload adopts running shells.
+  `st.send` splices the `[AI <session8>]` marker above the cursor line, writes
+  `input + '\r'`, then waits (80 ms poll) for `until`, exit or quiet
+  (`idleMs` 400, budget `waitMs` ≤ 60 s, default 8 s) and returns the new text
+  with `fromLine`/`toLine` so the next call can continue from `toLine`.
+  Windows PowerShell resolves to the absolute `powershell.exe` path because the
+  provider passes `argv[0]` straight to node-pty (no PATH lookup), and
+  `ELECTRON_RUN_AS_NODE: undefined` is a tombstone that removes it from the
+  child env.
 
 ## Verify / debug
 
@@ -322,6 +382,14 @@ model), and subagent sessions are skipped. Switch it off in Tools settings with
   filtering, `suggest.auto` through the route (draft from the logged text,
   per-turn cache, DOM-scrape fallback, bad payload), the settings kill switch,
   teardown unsubscription.
+- `node scripts/test-st.mjs` — shared terminals against a fake PTY: spawn spec
+  (shell path, env tombstone, cwd fallback), the VT interpreter (CR redraws,
+  erase-line, tabs, CJK, OSC titles with BEL and `ESC \`), a replay of a raw
+  PSReadLine capture (CUP repaint per keystroke must not double the echo), the
+  AI marker splice, line-addressed reads, send/wait (`until`, quiet, timeout),
+  signals, resize, the 8-terminal cap, exit bookkeeping, close, the seven tools
+  (names, plain-Node fallback, execute paths, error codes) and that teardown
+  keeps shells alive.
 - Host-side diagnostics go to `%TEMP%\dsh-tools-debug.log` (module load,
   dispatch results, suggest timing, restart decisions).
 
@@ -339,3 +407,8 @@ model), and subagent sessions are skipped. Switch it off in Tools settings with
   last 14 days only.
 - Source Control reads one workspace level of git metadata: submodules are not
   recursed, and `.gitignore`d files are skipped by git itself.
+- Shared terminals end with the Host process (a DSH restart kills them) and the
+  transcript is plain text rebuilt from the output stream, not a screen
+  recording: full-screen apps (vim, interactive installers) are hard to follow.
+  `until` matches any line after the marker, including the shell's echo of the
+  command — pick a string that only the program's output contains.
