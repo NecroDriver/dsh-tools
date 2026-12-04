@@ -215,6 +215,7 @@ const calls = [];
 let lastRunKind = 'pull';
 let procPollCount = 0;
 const stTerminals = [];   // v0.10.0 shared terminals the stubs serve
+let stIncrementalReads = 0;
 const stubs = {
   'settings.get': () => ({ ok: true, value: { settings: {
     features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true },
@@ -279,9 +280,24 @@ const stubs = {
     return { ok: true, value: { terminal: stTerminals[stTerminals.length - 1] } };
   },
   'st.read': (payload) => {
+    if (payload?.sinceLine !== undefined) {
+      // First incremental poll: the shell rewrote line 2 in place and appended
+      // line 3 (from < the previous toLine → rows from `from` are replaced).
+      stIncrementalReads += 1;
+      if (stIncrementalReads === 1) {
+        return {
+          ok: true, value: {
+            terminal: { id: payload?.id, name: payload?.id, cwd: 'C:/Users/u', state: 'running', exitCode: null, cols: 200, rows: 40, startLine: 0, endLine: 4 },
+            from: 1,
+            toLine: 4,
+            lines: ['[AI 1a2b3c4d] pnpm dev', 'ready on http://localhost:3000 (updated)', 'compiled in 120ms'],
+          },
+        };
+      }
+    }
     // The console polls forever in the browser; the sandbox runs setTimeout as
-    // a microtask, so end the chain after the first full read with an error
-    // (which also exercises the error note) instead of starving the event loop.
+    // a microtask, so end the chain with an error (which also exercises the
+    // error note) instead of starving the event loop.
     if (payload?.sinceLine !== undefined) return { ok: false, error: { code: 'st-not-found', message: 'terminal gone' } };
     return {
       ok: true, value: {
@@ -1053,8 +1069,14 @@ const runEffects = async () => {
     const stRead = calls.find((c) => c.method === 'st.read' && c.payload?.id === 'T1' && c.payload?.sinceLine === undefined);
     check('console reads the transcript first', stRead !== undefined);
     const stRows = findAll(stTree, (n) => n.type === 'div' && n.props['data-n'] !== undefined);
-    check('three transcript rows rendered in order', stRows.map((r) => r.children[0]).join('|') === 'PS D:\\proj> |[AI 1a2b3c4d] pnpm dev|ready on http://localhost:3000',
+    // The incremental poll re-reads a window before the cursor and replaces
+    // rows from `from`: line 2 was rewritten in place, line 3 is new, line 0 kept.
+    check('transcript rows reflect in-place rewrites from the incremental poll',
+      stRows.map((r) => r.children[0]).join('|') === 'PS D:\\proj> |[AI 1a2b3c4d] pnpm dev|ready on http://localhost:3000 (updated)|compiled in 120ms',
       stRows.map((r) => r.children[0]).join('|'));
+    const stWindowRead = calls.find((c) => c.method === 'st.read' && c.payload?.id === 'T1' && c.payload?.sinceLine === 0);
+    check('incremental read re-reads a window before the cursor', stWindowRead !== undefined
+      && calls.some((c) => c.method === 'st.read' && c.payload?.id === 'T1' && c.payload?.sinceLine !== undefined && c.payload.sinceLine < 3));
     check('AI-attributed row highlighted', stRows.filter((r) => byClass('dsh-tools-stAi')(r)).length === 1);
     const stInput = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '输入命令，回车发送到终端…')[0];
     stInput.props.onChange({ target: { value: 'git status' } }); stTree = stRender();
@@ -1072,6 +1094,11 @@ const runEffects = async () => {
     const stMenuLabels = findAll(stTree, (n) => n.props.role === 'menuitem').map((n) => n.children[1]);
     check('overflow menu lists the four actions', stMenuLabels.join('|') === '弹出窗口|复制输出|清屏视图|关闭', stMenuLabels.join('|'));
     check('destructive item is marked', findAll(stTree, (n) => n.props.role === 'menuitem' && String(n.props.className).includes('dsh-tools-stMenuDanger')).length === 1);
+    const stClearItem = findAll(stTree, (n) => n.props.role === 'menuitem' && n.children[1] === '清屏视图')[0];
+    stClearItem.props.onClick(); stTree = stRender();
+    check('clear view empties the transcript', findAll(stTree, (n) => n.type === 'div' && n.props['data-n'] !== undefined).length === 0);
+    const stMoreAgain = findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '更多操作')[0];
+    stMoreAgain.props.onClick(); stTree = stRender(); await runEffects();
     check('menu listens for outside press', (documentListeners.mousedown ?? []).length >= 1);
     for (const fn of documentListeners.mousedown ?? []) fn({ target: null });
     stTree = stRender();

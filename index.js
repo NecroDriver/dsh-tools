@@ -36,7 +36,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.10.0';
+const MODULE_VERSION = 'v0.10.1';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -638,9 +638,14 @@ async function handleDevReconcile() {
 // fresh plugin state — the desktop equivalent of F5, which the Electron shell
 // does not offer. Failing that, the caller refreshes the page itself.
 let clientModulesService = null;
+// The reconcile inside dev.reload disposes THIS module's service fibers before
+// the client swap runs, so the captured service is also kept on globalThis
+// (survives HMR swaps; the Host process is its lifetime).
+const CLIENT_MODULES_KEY = '__dshToolsClientModules__';
+const clientModules = () => clientModulesService ?? globalThis[CLIENT_MODULES_KEY] ?? null;
 
 function publishClientReload() {
-  const modules = clientModulesService;
+  const modules = clientModules();
   if (modules === null || typeof modules.rebuilt !== 'function' || typeof modules.artifactBaseline !== 'function') return 'unavailable';
   let baseline;
   try { baseline = modules.artifactBaseline(name); } catch { baseline = undefined; }
@@ -659,7 +664,7 @@ function publishClientReload() {
 async function handleDevReload() {
   const hmr = hmrService;
   const hmrReady = hmr !== null && typeof hmr.reconcileProfile === 'function' && typeof hmr.runExclusive === 'function';
-  const modules = clientModulesService;
+  const modules = clientModules();
   const clientReady = modules !== null && typeof modules.rebuilt === 'function' && typeof modules.artifactBaseline === 'function';
   // Everything runs after the reply is on the wire: reconciling may replace this
   // very module (stopping the fiber that answers the RPC), and the browser swap
@@ -2490,7 +2495,7 @@ async function registerSharedTerminalTools(serviceCtx, log) {
     parameters: {
       id: idParam,
       lines: int(`Number of newest lines to return when sinceLine is absent (default ${ST_READ_MAX_LINES}, max ${ST_MAX_LINES}).`),
-      sinceLine: int('Return lines from this index (the toLine of an earlier read) instead of the newest lines.'),
+      sinceLine: int('Return lines from this index (the toLine of an earlier read) instead of the newest lines. Subtract a few (e.g. toLine - 10) when the program rewrites its last line in place (progress bars, spinners).'),
     },
     output: { schema: ST_OUTPUT_SCHEMA, render },
     isConcurrencySafe: () => true,
@@ -3144,7 +3149,7 @@ export function apply(ctx) {
   // v0.10.0: shared terminals ride the harness subprocess service (PTY
   // primitive); the shared_terminal_* tools live on their own tools fiber.
   const stopSubprocess = captureService(ctx, 'subprocess', (service) => { subprocessService = service; }, () => { subprocessService = null; }, log);
-  const stopClientModules = captureService(ctx, 'clientModules', (service) => { clientModulesService = service; }, () => { clientModulesService = null; }, log);
+  const stopClientModules = captureService(ctx, 'clientModules', (service) => { clientModulesService = service; globalThis[CLIENT_MODULES_KEY] = service; }, () => { clientModulesService = null; }, log);
   const stopTools = captureToolServices(ctx, log);
   // v0.9.0: the auto suggested reply drafts from the LOGGED assistant text, so
   // subscribe to the Session event feed (turn/end). Events need no `inject`.

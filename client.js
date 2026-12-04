@@ -2468,6 +2468,10 @@ window.__ModuleLoader__.load({
         const ST_POLL_MS = 500;
         const ST_POLL_EXITED_MS = 2000;
         const ST_VIEW_LINES = 2000;
+        // Shells redraw the prompt line in place while a person types
+        // (PSReadLine) and spinners/progress bars rewrite their own line, so
+        // every poll re-reads a trailing window instead of appending blindly.
+        const ST_REREAD_LINES = 40;
 
         function ensureStStyles() {
           if (typeof document === 'undefined' || document.getElementById('dsh-tools-st-styles')) return;
@@ -2698,13 +2702,17 @@ window.__ModuleLoader__.load({
             } catch { return ''; }
           };
 
-          // Append-only transcript kept as { n, text } rows so React can render
-          // stable keys; older rows fall off beyond ST_VIEW_LINES.
-          const stMergeRows = (prev, from, lines) => {
-            const next = prev.slice();
-            const last = next.length ? next[next.length - 1].n : -1;
-            const skip = from <= last ? last - from + 1 : 0;
-            for (let i = skip; i < lines.length; i++) next.push({ n: from + i, text: lines[i] });
+          // Transcript kept as { n, text } rows so React can render stable keys.
+          // Every poll re-reads ST_REREAD_LINES before the cursor and REPLACES
+          // rows from `from` (the shell edits earlier lines in place); rows below
+          // `minN` were cleared from view by the person and stay hidden.
+          const stMergeRows = (prev, from, lines, minN) => {
+            const floor = minN === undefined || minN === null ? -Infinity : minN;
+            const next = prev.filter((row) => row.n < from && row.n >= floor);
+            for (let i = 0; i < lines.length; i++) {
+              const n = from + i;
+              if (n >= floor) next.push({ n, text: lines[i] });
+            }
             return next.length > ST_VIEW_LINES ? next.slice(next.length - ST_VIEW_LINES) : next;
           };
           const stIsAiRow = (text) => /^\[AI [0-9a-f]{1,16}\] /.test(text);
@@ -2729,6 +2737,7 @@ window.__ModuleLoader__.load({
             const [menuOpen, setMenuOpen] = React.useState(false);
             const menuRef = React.useRef(null);
             const sinceRef = React.useRef(null);
+            const clearedRef = React.useRef(null);
             const preRef = React.useRef(null);
             const noticeRef = React.useRef(null);
             const idRef = React.useRef(id);
@@ -2738,6 +2747,7 @@ window.__ModuleLoader__.load({
               let alive = true;
               let timer = null;
               sinceRef.current = null;
+              clearedRef.current = null;
               setRows([]); setTerminal(null); setError(''); setNotice(''); setFollow(true);
               const step = async () => {
                 const current = idRef.current;
@@ -2746,13 +2756,13 @@ window.__ModuleLoader__.load({
                 try {
                   const r = await call('st.read', first
                     ? { id: current }
-                    : { id: current, sinceLine: sinceRef.current });
+                    : { id: current, sinceLine: Math.max(0, sinceRef.current - ST_REREAD_LINES) });
                   if (!alive || current !== idRef.current) return;
                   if (r?.ok !== true) { setError(fmtStError(r?.error, t('stFailed'))); return; }
                   const v = r.value ?? {};
                   sinceRef.current = v.toLine;
                   setTerminal(v.terminal ?? null);
-                  if (Array.isArray(v.lines) && v.lines.length) setRows((prev) => stMergeRows(prev, v.from, v.lines));
+                  if (Array.isArray(v.lines) && v.lines.length) setRows((prev) => stMergeRows(prev, v.from, v.lines, clearedRef.current));
                   if (v.terminal?.state !== 'running') delay = ST_POLL_EXITED_MS;
                 } catch (err) {
                   if (!alive) return;
@@ -2843,7 +2853,9 @@ window.__ModuleLoader__.load({
             const menuItems = [
               { key: 'popup', icon: 'popup', label: t('stPopup'), run: popup },
               { key: 'copy', icon: 'copy', label: t('stCopy'), run: () => void copy() },
-              { key: 'clear', icon: 'clear', label: t('stClearView'), run: () => { setRows([]); setFollow(true); } },
+              // Clearing hides history but keeps the current prompt line, so the
+              // echo of what the person types next stays visible.
+              { key: 'clear', icon: 'clear', label: t('stClearView'), run: () => { clearedRef.current = Math.max(0, (sinceRef.current ?? 0) - 1); setRows([]); setFollow(true); } },
               { key: 'close', icon: 'close', label: t('stClose'), danger: true, run: () => void closeTerminal() },
             ];
             const running = terminal?.state === 'running';
@@ -3132,14 +3144,19 @@ window.__ModuleLoader__.load({
               div.textContent = text === '' ? ' ' : text;
               return div;
             };
-            // Incremental append: the bulk first read replaces the pane, later
-            // polls append only the new rows and trim the top beyond the cap.
+            // The bulk first read replaces the pane; later polls re-read a
+            // trailing window and REPLACE rows from `from` (the shell redraws
+            // the prompt line in place while the person types), then trim the top.
             const appendRows = (from, lines, replace) => {
               if (replace) $pre.replaceChildren();
-              const last = $pre.children.length ? Number($pre.children[$pre.children.length - 1].dataset.n) : -1;
-              const skip = from <= last ? last - from + 1 : 0;
+              const stale = [];
+              for (const child of $pre.children) {
+                const n = Number(child.dataset.n);
+                if (!Number.isFinite(n) || n >= from) stale.push(child);
+              }
+              for (const child of stale) $pre.removeChild(child);
               const frag = document.createDocumentFragment();
-              for (let i = skip; i < lines.length; i++) frag.appendChild(makeRow(from + i, lines[i]));
+              for (let i = 0; i < lines.length; i++) frag.appendChild(makeRow(from + i, lines[i]));
               $pre.appendChild(frag);
               while ($pre.children.length > ST_VIEW_LINES) $pre.removeChild($pre.firstChild);
             };
@@ -3151,7 +3168,7 @@ window.__ModuleLoader__.load({
               const first = since === null;
               let delay = ST_POLL_MS;
               try {
-                const r = await call('st.read', first ? { id: popupId } : { id: popupId, sinceLine: since });
+                const r = await call('st.read', first ? { id: popupId } : { id: popupId, sinceLine: Math.max(0, since - ST_REREAD_LINES) });
                 if (!alive) return;
                 if (r?.ok !== true) { note(fmtStError(r?.error, t('stFailed')), true); delay = ST_POLL_EXITED_MS; }
                 else {
