@@ -1,7 +1,7 @@
 {
   "name": "dsh-tools",
-  "version": "0.10.1",
-  "description": "Desktop utilities for DeepSeek Harness: reload plugins / restart, Generate & Optimize, input history, Source Control panel, shared terminals (Host-level PTYs every session's AI can read and drive), quick phrases, today's token usage, and an auto suggested reply (grey ghost text, Tab accepts) after each AI turn.",
+  "version": "0.10.2",
+  "description": "Desktop utilities for DeepSeek Harness: reload plugins / restart, Generate & Optimize, input history, Source Control panel, shared terminals (Host-level PTYs every session's AI can read and drive, with a built-in shared-terminal skill), quick phrases, today's token usage, and an auto suggested reply (grey ghost text, Tab accepts) after each AI turn.",
   "author": "NecroDriver",
   "license": "MIT",
   "type": "module",
@@ -16,6 +16,7 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
+    "./skills/*": "./skills/*",
     "./icon": "./icon.svg"
   },
   "files": [
@@ -23,6 +24,7 @@
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
+    "skills",
     "docs",
     "icon.svg",
     "README.md"

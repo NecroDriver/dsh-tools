@@ -230,7 +230,9 @@ started it (only with the Host).
 
 - **Person**: open the right sidebar tab「共享终端」→ **新建终端** (name optional, cwd
   defaults to the current Session's workspace; Windows shell = `pwsh.exe` when on
-  PATH, else Windows PowerShell). The console follows the live transcript; the input
+  PATH, else Windows PowerShell, started with `[Console]::OutputEncoding` /
+  `InputEncoding` = UTF-8 so raw byte writers such as pino/sonic-boom do not come
+  out as `鈥?` on a CP936 console). The console follows the live transcript; the input
   box sends a line, **Ctrl+C** interrupts, **弹出窗口** opens the same terminal in a
   separate kiosk window (`?dsh-tools-st=T1`), **关闭** kills the shell tree.
 - **AI (any Session)** — global tools, registered with a short system-prompt note:
@@ -255,6 +257,21 @@ started it (only with the Host).
   degrading to plain Node.
 - Settings → Tools → **右侧栏「共享终端」页签** hides the tab only; the tools stay
   available to the AI.
+- **Built-in skill `shared-terminal`** (`skills/shared-terminal/SKILL.md`, registered as
+  a runtime skill on the harness `skills` service): the tools alone did not stop
+  sessions from starting private dev servers, so the skill spells out the workflow —
+  `shared_terminal_list` first and reuse an existing terminal, otherwise
+  `shared_terminal_open { name, cwd }`; start with `shared_terminal_send { id, input,
+  until }` where `until` is a readiness marker that only appears in the output; read
+  new output with `sinceLine = toLine`; Ctrl+C and restart **in the same terminal**
+  when the server dies; never send secrets; tell the person the terminal name/id. It
+  shows up in 技能 like every other skill, and `dev.tools` (RPC) reports
+  `state` / `defineTool` / `names` / `skill` for troubleshooting.
+- Tool registration needs the harness `defineTool` (it compiles the first-party
+  parameter/output DSL into the strict JSON-schema subset the registry validates).
+  Because this plugin lives outside the profile's `node_modules` (link: junction), it
+  is imported from the harness copy by path (`DSH_INSTALL_DIR` or next to the DSH
+  executable), with plain definitions as a last resort.
 
 ## How it works
 

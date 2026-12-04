@@ -5,7 +5,7 @@
 // line), line-addressed reads, AI sends (attribution marker, Enter, settle /
 // until), signals, resize, the terminal cap, exit bookkeeping, close, and the
 // shared_terminal_* tool definitions registered on a fake tools service.
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -64,7 +64,14 @@ toolsFiber.cb({
   tools: { register(definition) { registered.push(definition); return () => {}; } },
   systemPrompt: { section(def) { sections.push(def); } },
 });
+const skillsFiber = fibers.find((fiber) => fiber.names.includes('skills'));
+const skillDefs = [];
+skillsFiber.cb({ skills: { register(definition) { skillDefs.push(definition); return () => {}; } } });
 await new Promise((resolve) => { setTimeout(resolve, 60); });
+check('skill fiber registered the shared-terminal skill', skillDefs.length === 1 && skillDefs[0].name === 'shared-terminal' && skillDefs[0].source === 'runtime');
+check('skill has description/whenToUse/workflow content', typeof skillDefs[0]?.description === 'string' && skillDefs[0].description.length > 20 && typeof skillDefs[0]?.whenToUse === 'string' && /shared_terminal_send/.test(skillDefs[0]?.content ?? '') && /shared_terminal_list/.test(skillDefs[0]?.content ?? ''), JSON.stringify(Object.keys(skillDefs[0] ?? {})));
+check('skill resourceBase points at the SKILL.md directory', skillDefs[0]?.resourceBase?.kind === 'directory' && existsSync(join(skillDefs[0].resourceBase.path, 'SKILL.md')), skillDefs[0]?.resourceBase?.path);
+check('tool output schemas declare additionalProperties on every object node', registered.every((definition) => JSON.stringify(definition.output.schema).includes('"additionalProperties"')), registered.map((definition) => definition.name).join(','));
 
 const nodeRequest = (body) => ({
   method: 'POST',
@@ -80,6 +87,10 @@ const post = async (method, payload) => {
   return JSON.parse(done.payload).result;
 };
 const tick = (ms = 20) => new Promise((resolve) => { setTimeout(resolve, ms); });
+{
+  const r = await post('dev.tools', {});
+  check('dev.tools reports ready tools + ready skill', r.ok && r.value.state === 'ready' && r.value.names.length === 7 && r.value.skill?.state === 'ready', JSON.stringify(r.value).slice(0, 200));
+}
 
 // --- create / list ---
 let r = await post('st.list', {});
@@ -87,6 +98,7 @@ check('list starts empty', r.ok && r.value.terminals.length === 0 && r.value.ava
 r = await post('st.create', { name: '  aicx-dev  ' });
 check('create T1 keeps a trimmed name', r.ok && r.value.terminal.id === 'T1' && r.value.terminal.name === 'aicx-dev', JSON.stringify(r));
 check('spawn spec: pty shell + ELECTRON_RUN_AS_NODE tombstone', ptys[0].spec.argv[0].toLowerCase().endsWith('.exe') && ptys[0].spec.env.ELECTRON_RUN_AS_NODE === undefined && ptys[0].spec.env.PAGER === 'cat' && ptys[0].spec.cols === 200 && ptys[0].spec.rows === 40, JSON.stringify(ptys[0].spec.argv));
+check('spawn spec: PowerShell starts with the UTF-8 console setup (-NoExit -Command [Console]::OutputEncoding/InputEncoding)', ptys[0].spec.argv.includes('-NoExit') && /\[Console\]::OutputEncoding=/.test(ptys[0].spec.argv.at(-1)) && /\[Console\]::InputEncoding=/.test(ptys[0].spec.argv.at(-1)), JSON.stringify(ptys[0].spec.argv.slice(1)));
 r = await post('st.create', { name: 'ok', cwd: 'relative/nope' });
 check('relative cwd falls back to home', r.ok && r.value.terminal.id === 'T2' && r.value.terminal.cwd.length > 2 && /^[a-zA-Z]:[\\/]/.test(r.value.terminal.cwd), r.value?.terminal?.cwd);
 r = await post('st.create', { id: 'T1' });
@@ -130,6 +142,31 @@ r = await post('st.send', { id: freshId, input: 'git status', source: 'ai', labe
 const after = await post('st.read', { id: freshId });
 await post('st.close', { id: freshId });
 check('AI marker is spliced above the prompt line and captured', r.value.text.includes('[AI feedbeef] git status') && after.value.lines.slice(4).join('\n') === '[AI feedbeef] git status\nPS C:\\Users\\11934> ' && r.value.fromLine === 4, JSON.stringify({ text: r.value.text, lines: after.value.lines.slice(4), fromLine: r.value.fromLine }));
+// prompt-aware settle: the shell redraws the typed command in place, prints the
+// result, then the SAME prompt again → the send returns promptly with promptSeen.
+{
+  const created = await post('st.create', { name: 'prompt-settle' });
+  const id = created.value.terminal.id;
+  const p = ptys[ptys.length - 1];
+  p.emit('\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001hPS C:\\Users\\11934> ');
+  await tick();
+  let sending = post('st.send', { id, input: 'node -v', source: 'user', waitMs: 3000 });
+  await tick(150);
+  p.emit('\x1b[1;20H\x1b[93mn\x1b[39;49m\x1b[0m\x1b[1;21H\x1b[?25h\x1b[1;22H\x1b[93mo\x1b[39;49m\x1b[0m\x1b[1;23H');
+  await tick(150);
+  p.emit('\x1b[1;27H\x1b[1;27H \r\n\x1b[0m\x1b[0m v26.13.1 \r\n');
+  await tick(100);
+  p.emit('\x1b]0;powershell.exe\x1b\\PS C:\\Users\\11934> ');
+  const t0 = Date.now();
+  r = await sending;
+  const elapsed = Date.now() - t0;
+  const lines = r.value.text.split('\n');
+  check('send returns when the prompt is back (promptSeen), well before waitMs', r.ok && r.value.promptSeen === true && r.value.timedOut === false && elapsed < 2000 && lines.some((line) => line.includes('v26.13.1')) && lines.at(-1) === 'PS C:\\Users\\11934> ', JSON.stringify({ elapsed, promptSeen: r.value.promptSeen, timedOut: r.value.timedOut, lines }));
+  sending = post('st.send', { id, input: 'sleep', source: 'user', waitMs: 300 });
+  r = await sending;
+  check('prompt known but nothing printed → waits for the budget and reports timedOut', r.ok && r.value.promptSeen === false && r.value.timedOut === true);
+  await post('st.close', { id });
+}
 
 // --- send: attribution marker, Enter, settle ---
 r = await post('st.send', { id: 'T1', input: 'pnpm dev', source: 'ai', label: '1a2b3c4d-xxxx' });
@@ -194,9 +231,9 @@ check('system prompt guidance registered', sections.some((section) => section.na
 check('plain-Node fallback defineTool logged a warning', warns.some((line) => line.includes('plain tool definitions')));
 const open = registered.find((definition) => definition.name === 'shared_terminal_open');
 const opened = await open.execute({ name: 'tool-made' }, { agent: { id: 'session-abcdef12-remainder' } });
-check('shared_terminal_open returns the terminal and a hint', opened.terminal.id === 'T12' && opened.terminal.name === 'tool-made' && opened.hint.includes('"T12"'), JSON.stringify(opened));
+check('shared_terminal_open returns the terminal and a hint', opened.terminal.id === 'T13' && opened.terminal.name === 'tool-made' && opened.hint.includes('"T13"'), JSON.stringify(opened));
 const send = registered.find((definition) => definition.name === 'shared_terminal_send');
-const sent = await send.execute({ id: 'T12', input: 'dir', waitMs: 300 }, { agent: { id: 'session-abcdef12-remainder' } });
+const sent = await send.execute({ id: 'T13', input: 'dir', waitMs: 300 }, { agent: { id: 'session-abcdef12-remainder' } });
 check('shared_terminal_send marks the session (8 chars)', sent.text.includes('[AI abcdef12] dir') && ptys[ptys.length - 1].writes[0] === 'dir\r', JSON.stringify(sent));
 let threw = null;
 try { await registered.find((definition) => definition.name === 'shared_terminal_read').execute({ id: 'nope' }); } catch (error) { threw = error; }
@@ -205,7 +242,7 @@ const rendered = registered.find((definition) => definition.name === 'shared_ter
 check('tool render is a text part', Array.isArray(rendered) && rendered[0].type === 'text');
 
 teardown();
-check('teardown leaves shared terminals alive', globalThis.__dshToolsSharedTerminals__.terminals.has('T12') && ptys[ptys.length - 1].terminated === false);
+check('teardown leaves shared terminals alive', globalThis.__dshToolsSharedTerminals__.terminals.has('T13') && ptys[ptys.length - 1].terminated === false);
 
 const failed = results.filter((entry) => !entry.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

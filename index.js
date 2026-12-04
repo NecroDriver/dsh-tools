@@ -22,6 +22,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -36,7 +37,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.10.1';
+const MODULE_VERSION = 'v0.10.2';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -337,6 +338,7 @@ const METHODS = {
   },
   'dev.reconcile': handleDevReconcile,
   'dev.reload': handleDevReload,
+  'dev.tools': async () => ({ ok: true, value: { ...stToolsStatus, names: [...stToolsStatus.names], skill: { ...stSkillStatus } } }),
   suggest: handleSuggest,
   'suggest.auto': handleSuggestAuto,
   optimize: handleOptimize,
@@ -1798,16 +1800,22 @@ function stFindOnPath(file) {
   return null;
 }
 
+// Windows consoles decode RAW byte writes (pino/sonic-boom, cmd tools) with the
+// console output code page — on a zh-CN machine that is 936, so UTF-8 `—` came
+// out as `鈥?`. Switch the console to UTF-8 before the first prompt; Node's own
+// WriteConsoleW path and PSReadLine are unaffected either way.
+const ST_UTF8_SETUP = '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)';
+
 /** Interactive shell for a new shared terminal: pwsh → Windows PowerShell → cmd on win32, $SHELL elsewhere. */
 function stShell() {
   if (process.platform === 'win32') {
     const pwsh = stFindOnPath('pwsh.exe');
-    if (pwsh !== null) return { path: pwsh, args: ['-NoLogo'], kind: 'pwsh' };
+    if (pwsh !== null) return { path: pwsh, args: ['-NoLogo', '-NoExit', '-Command', ST_UTF8_SETUP], kind: 'pwsh' };
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     try {
-      if (existsSync(powershell)) return { path: powershell, args: ['-NoLogo'], kind: 'powershell' };
+      if (existsSync(powershell)) return { path: powershell, args: ['-NoLogo', '-NoExit', '-Command', ST_UTF8_SETUP], kind: 'powershell' };
     } catch { /* fall through */ }
-    return { path: process.env.ComSpec ?? 'cmd.exe', args: [], kind: 'cmd' };
+    return { path: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/k', 'chcp', '65001>nul'], kind: 'cmd' };
   }
   return {
     path: process.env.SHELL || '/bin/sh',
@@ -2264,17 +2272,21 @@ function stSleep(ms) {
 }
 
 /**
- * Resolve once the terminal is quiet (no output for idleMs), `until` matches,
- * it exits, or the deadline passes.
+ * Resolve once the shell prompt is back (the command finished), the terminal is
+ * quiet (no output for idleMs after at least one new line), `until` matches, it
+ * exits, or the deadline passes. `prompt` is the text of the prompt line the input
+ * was typed on; a fresh line equal to it means the shell is ready again.
  */
-async function stSettle(term, sinceLine, { waitMs, idleMs = ST_IDLE_MS, until = null }) {
+async function stSettle(term, sinceLine, { waitMs, idleMs = ST_IDLE_MS, until = null, prompt = null }) {
   const budget = clampInt(waitMs, 0, ST_MAX_WAIT_MS, 8000);
   const started = Date.now();
   const deadline = started + budget;
+  const startLines = term.lines.length;
   let lastRev = term.rev;
   let quietSince = started;
   let matched = false;
   let quiet = false;
+  let promptSeen = false;
   for (;;) {
     if (term.state !== 'running') break;
     if (until !== null && stMatch(term, sinceLine, until)) { matched = true; break; }
@@ -2282,10 +2294,25 @@ async function stSettle(term, sinceLine, { waitMs, idleMs = ST_IDLE_MS, until = 
     if (now >= deadline) break;
     await stSleep(Math.min(80, deadline - now));
     if (term.rev !== lastRev) { lastRev = term.rev; quietSince = Date.now(); }
-    if (until === null && Date.now() - quietSince >= idleMs && Date.now() - started >= 250) { quiet = true; break; }
+    if (until === null) {
+      const idle = Date.now() - quietSince;
+      const grew = term.lines.length > startLines;
+      if (prompt !== null && grew && (term.lines[term.lines.length - 1] ?? '').trimEnd() === prompt) promptSeen = true;
+      // No prompt known (or none seen yet): fall back to "quiet after new output".
+      if (prompt !== null && promptSeen && idle >= Math.min(idleMs, 150)) { quiet = true; break; }
+      if ((prompt === null || grew) && idle >= idleMs && Date.now() - started >= 250) { quiet = true; break; }
+    }
   }
   const timedOut = !matched && term.state === 'running' && !quiet;
-  return { matched, timedOut };
+  return { matched, timedOut, promptSeen };
+}
+
+/** Prompt text on the cursor line, when it looks like one (PS …>, …>, …$, …#). */
+function stPromptText(term) {
+  const line = (term.lines[Math.min(Math.max(0, term.row), term.lines.length - 1)] ?? '').trimEnd();
+  if (line === '' || line.length > 200) return null;
+  if (/^(PS .*|[^\n]*[\w)\]])\s*[>$#]$/.test(line) || line === '>' || /^[>$#]$/.test(line)) return line;
+  return null;
 }
 
 function stCaptureValue(term, sinceLine, extra) {
@@ -2308,6 +2335,7 @@ async function handleStSend(payload) {
   const input = typeof p.input === 'string' ? p.input.slice(0, ST_INPUT_MAX) : '';
   if (input === '') return failure('bad-request', 'A non-empty input is required.');
   const sinceLine = term.startLine + term.lines.length;
+  const prompt = stPromptText(term);
   let captureFrom = sinceLine;
   let matchFrom = sinceLine;
   if (p.source === 'ai') {
@@ -2328,8 +2356,8 @@ async function handleStSend(payload) {
   if (p.wait === false) return { ok: true, value: { id: term.id, sinceLine: captureFrom, rev: term.rev } };
   const until = typeof p.until === 'string' && p.until.trim() !== '' ? p.until.trim() : null;
   // `until` is looked for after the marker (the marker echoes the input text).
-  const { matched, timedOut } = await stSettle(term, until === null ? sinceLine : matchFrom, { waitMs: p.waitMs, until });
-  return { ok: true, value: stCaptureValue(term, captureFrom, { matched, timedOut }) };
+  const { matched, timedOut, promptSeen } = await stSettle(term, until === null ? sinceLine : matchFrom, { waitMs: p.waitMs, until, prompt });
+  return { ok: true, value: stCaptureValue(term, captureFrom, { matched, timedOut, promptSeen }) };
 }
 
 /** Splice an attribution line into the transcript above the cursor line. Returns that line's number. */
@@ -2417,31 +2445,86 @@ function stToolError(result) {
   return error;
 }
 
+// Output schemas below use the first-party ValueSchemaSpec DSL (`required: true`
+// per property, `type: 'json'` for any value); the harness `defineTool` compiles
+// it to the strict JSON-schema subset the registry validates. Every object node
+// declares `additionalProperties`, and keys that may be null stay `json`.
 const ST_TERMINAL_SCHEMA = {
-  type: 'object', additionalProperties: false,
+  type: 'object', additionalProperties: true,
   properties: {
     id: { type: 'string', required: true }, name: { type: 'string', required: true }, cwd: { type: 'string', required: true },
-    shell: { type: 'string', required: true }, state: { type: 'string', required: true }, exitCode: { type: 'json' },
+    shell: { type: 'string' }, state: { type: 'string', required: true }, exitCode: { type: 'json' },
     startLine: { type: 'integer', required: true }, endLine: { type: 'integer', required: true },
   },
 };
 
 const ST_OUTPUT_SCHEMA = {
-  type: 'object', additionalProperties: false,
+  type: 'object', additionalProperties: true,
   properties: {
     id: { type: 'string', required: true }, name: { type: 'string', required: true }, state: { type: 'string', required: true },
     exitCode: { type: 'json' }, fromLine: { type: 'integer', required: true }, toLine: { type: 'integer', required: true },
-    truncated: { type: 'boolean', required: true }, matched: { type: 'boolean', required: true }, timedOut: { type: 'boolean', required: true },
+    truncated: { type: 'boolean' }, matched: { type: 'boolean' }, timedOut: { type: 'boolean' }, promptSeen: { type: 'boolean' },
     text: { type: 'string', required: true },
   },
 };
 
-async function registerSharedTerminalTools(serviceCtx, log) {
-  let defineTool = (options) => options;   // fallback: the runtime registry validates the shape itself
+const ST_ID_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  properties: { id: { type: 'string', required: true }, signal: { type: 'string' }, sinceLine: { type: 'integer' }, rev: { type: 'integer' } },
+};
+
+/**
+ * Resolve the harness `defineTool` helper. This plugin lives outside the
+ * profile's node_modules (link: junction), so a bare `import('@deepseek-ai/dsh-tools')`
+ * cannot resolve from this file; the harness copy is addressed by path instead
+ * (same file URL the Host itself loaded, so it is the same module instance).
+ */
+async function stLoadDefineTool(log) {
+  const entry = 'dsh-tools/lib/index.js';
+  const candidates = [];
+  const installDir = process.env.DSH_INSTALL_DIR;
+  if (installDir) candidates.push(join(installDir, entry));
+  if (process.execPath) {
+    candidates.push(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', entry));
+  }
+  for (const candidate of candidates) {
+    try {
+      if (!existsSync(candidate)) continue;
+      const mod = await import(pathToFileURL(candidate).href);
+      if (typeof mod?.defineTool === 'function') return { defineTool: mod.defineTool, from: candidate };
+    } catch (error) {
+      debugLog(`st.tools: defineTool import from ${candidate} failed: ${error?.message ?? error}`);
+    }
+  }
   try {
-    ({ defineTool } = await import('@deepseek-ai/dsh-tools'));
+    const mod = await import('@deepseek-ai/dsh-tools');
+    if (typeof mod?.defineTool === 'function') return { defineTool: mod.defineTool, from: '@deepseek-ai/dsh-tools' };
   } catch (error) {
-    log(`[dsh-tools] @deepseek-ai/dsh-tools not importable, registering plain tool definitions: ${error?.message ?? error}`, 'warn');
+    log(`[dsh-tools] @deepseek-ai/dsh-tools not importable by name: ${error?.message ?? error}`, 'warn');
+  }
+  return null;
+}
+
+// Registration diagnostics for the shared_terminal_* tools (surfaced by `dev.tools`).
+const stToolsStatus = { state: 'pending', names: [], error: null, startedAt: null, finishedAt: null, defineTool: 'plain' };
+
+async function registerSharedTerminalTools(serviceCtx, log) {
+  stToolsStatus.state = 'registering';
+  stToolsStatus.startedAt = new Date().toISOString();
+  stToolsStatus.error = null;
+  stToolsStatus.names = [];
+  debugLog('st.tools: tools fiber running, registering shared_terminal_* tools');
+  let defineTool = (options) => options;   // fallback: the runtime registry validates the shape itself
+  const loaded = await stLoadDefineTool(log);
+  if (loaded) {
+    defineTool = loaded.defineTool;
+    stToolsStatus.defineTool = 'runtime';
+    stToolsStatus.defineToolFrom = loaded.from;
+    debugLog(`st.tools: defineTool from ${loaded.from}`);
+  } else {
+    stToolsStatus.defineTool = 'plain';
+    log('[dsh-tools] harness defineTool not found, registering plain tool definitions', 'warn');
+    debugLog('st.tools: harness defineTool not found, plain definitions');
   }
   const str = (description) => ({ type: 'string', description });
   const reqStr = (description) => ({ type: 'string', required: true, description });
@@ -2451,7 +2534,16 @@ async function registerSharedTerminalTools(serviceCtx, log) {
   const present = (title, kind) => () => ({ card: 'generic', title, kind });
   const sessionLabel = (exec) => String(exec?.agent?.id ?? 'session').replace(/^session-/, '').slice(0, 8);
   const disposers = [];
-  const register = (definition) => { disposers.push(serviceCtx.tools.register(defineTool(definition))); };
+  const register = (definition) => {
+    try {
+      disposers.push(serviceCtx.tools.register(defineTool(definition)));
+      stToolsStatus.names.push(definition.name);
+    } catch (error) {
+      stToolsStatus.error = `${definition.name}: ${error?.stack ?? error}`;
+      debugLog(`st.tools: register(${definition.name}) FAILED: ${error?.message ?? error}`);
+      throw error;
+    }
+  };
 
   if (serviceCtx.systemPrompt && typeof serviceCtx.systemPrompt.section === 'function') {
     serviceCtx.systemPrompt.section({ name: 'tool:shared-terminal', order: 110, text: SHARED_TERMINAL_GUIDANCE });
@@ -2461,7 +2553,10 @@ async function registerSharedTerminalTools(serviceCtx, log) {
     name: 'shared_terminal_list',
     description: 'List the shared terminals (Host-owned shells every Session can use): id, name, cwd, running/exited.',
     parameters: {},
-    output: { schema: { type: 'object', additionalProperties: false, properties: { terminals: { type: 'array', required: true, items: { type: 'json' } } } }, render },
+    output: {
+      schema: { type: 'object', additionalProperties: true, properties: { terminals: { type: 'array', required: true, items: ST_TERMINAL_SCHEMA } } },
+      render,
+    },
     isConcurrencySafe: () => true,
     presentCall: present('List shared terminals', 'read'),
     async execute() {
@@ -2476,7 +2571,7 @@ async function registerSharedTerminalTools(serviceCtx, log) {
       name: str(`Short label (default T<n>), e.g. "aicx-dev". Max ${ST_NAME_MAX} chars.`),
       cwd: str('Absolute working directory for the shell (default: the user\'s home directory).'),
     },
-    output: { schema: { type: 'object', additionalProperties: false, properties: { terminal: ST_TERMINAL_SCHEMA, hint: { type: 'string', required: true } } }, render },
+    output: { schema: { type: 'object', additionalProperties: true, properties: { terminal: ST_TERMINAL_SCHEMA, hint: { type: 'string', required: true } } }, render },
     presentCall: (args) => ({ card: 'generic', title: `Open shared terminal ${typeof args?.name === 'string' ? args.name : ''}`.trim(), kind: 'write' }),
     async execute(args) {
       const result = await handleStCreate({ name: args.name, cwd: args.cwd });
@@ -2504,13 +2599,13 @@ async function registerSharedTerminalTools(serviceCtx, log) {
       const result = handleStRead(args);
       if (result.ok !== true) throw stToolError(result);
       const { id, name, state, exitCode } = result.value.terminal;
-      return { id, name, state, exitCode, fromLine: result.value.from, toLine: result.value.to, truncated: result.value.truncated, matched: false, timedOut: false, text: result.value.lines.join('\n') };
+      return { id, name, state, exitCode, fromLine: result.value.from, toLine: result.value.toLine, truncated: result.value.truncated, matched: false, timedOut: false, text: result.value.lines.join('\n') };
     },
   });
 
   register({
     name: 'shared_terminal_send',
-    description: 'Type input into a shared terminal (a trailing Enter is added unless the input ends with a newline) and return the output it produced. Waits until the shell goes quiet or waitMs passes; use until to wait for a marker (e.g. "Local:" or "BUILD SUCCESS").',
+    description: 'Type input into a shared terminal (a trailing Enter is added unless the input ends with a newline) and return the output it produced. Returns once the shell prompt is back (promptSeen: true — the command finished), the output goes quiet, or waitMs passes; use until to return as soon as a marker appears (e.g. "Local:" or "BUILD SUCCESS") — the marker must not occur in the command itself.',
     parameters: {
       id: idParam,
       input: reqStr('Text to type, e.g. "pnpm dev". Multi-line input is allowed; it is logged with your Session id in the transcript the user sees.'),
@@ -2551,7 +2646,7 @@ async function registerSharedTerminalTools(serviceCtx, log) {
       id: idParam,
       signal: str(`One of ${ST_SIGNALS.join(', ')} (default SIGINT; SIGTSTP/SIGHUP are not available on Windows).`),
     },
-    output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string', required: true }, signal: { type: 'string', required: true } } }, render },
+    output: { schema: { type: 'object', additionalProperties: true, properties: { id: { type: 'string', required: true }, signal: { type: 'string', required: true } } }, render },
     presentCall: (args) => ({ card: 'generic', title: `${typeof args?.signal === 'string' ? args.signal : 'SIGINT'} shared terminal ${typeof args?.id === 'string' ? args.id : ''}`, kind: 'write' }),
     async execute(args) {
       const result = await handleStSignal({ id: args.id, signal: args.signal });
@@ -2564,7 +2659,7 @@ async function registerSharedTerminalTools(serviceCtx, log) {
     name: 'shared_terminal_close',
     description: 'Close a shared terminal (terminates its shell and everything running in it) and drop its transcript.',
     parameters: { id: idParam },
-    output: { schema: { type: 'object', additionalProperties: false, properties: { id: { type: 'string', required: true } } }, render },
+    output: { schema: ST_ID_SCHEMA, render },
     presentCall: (args) => ({ card: 'generic', title: `Close shared terminal ${typeof args?.id === 'string' ? args.id : ''}`, kind: 'write' }),
     async execute(args) {
       const result = await handleStClose({ id: args.id });
@@ -2572,6 +2667,10 @@ async function registerSharedTerminalTools(serviceCtx, log) {
       return result.value;
     },
   });
+
+  stToolsStatus.state = 'ready';
+  stToolsStatus.finishedAt = new Date().toISOString();
+  debugLog(`st.tools: registered ${stToolsStatus.names.join(', ')}`);
 
   return () => { for (const dispose of disposers.splice(0)) { try { dispose(); } catch { /* already gone */ } } };
 }
@@ -2589,12 +2688,20 @@ function captureToolServices(ctx, log) {
     // Named function (fn.name = 'tools') so the child fiber gets a unique
     // plugin name inside the group, like captureService below.
     const applyTools = { tools: (serviceCtx) => {
+      debugLog('st.tools: tools + systemPrompt services injected, fiber callback running');
       registerSharedTerminalTools(serviceCtx, log)
         .then((dispose) => { if (disposed) dispose(); else stopTools = dispose; })
-        .catch((error) => { log(`[dsh-tools] shared terminal tools not registered: ${error?.message ?? error}`, 'warn'); });
+        .catch((error) => {
+          const message = `${error?.message ?? error}`;
+          stToolsStatus.state = 'error';
+          stToolsStatus.error = message;
+          debugLog(`st.tools: NOT registered: ${error?.stack ?? error}`);
+          log(`[dsh-tools] shared terminal tools not registered: ${message}`, 'warn');
+        });
       return () => { stopTools?.(); stopTools = null; };
     } }.tools;
     const fiber = ctx.inject(['tools', 'systemPrompt'], applyTools);
+    debugLog('st.tools: inject fiber created (waiting for tools + systemPrompt)');
     return () => {
       disposed = true;
       try { fiber?.dispose(); } catch { /* already disposed */ }
@@ -2602,7 +2709,84 @@ function captureToolServices(ctx, log) {
       stopTools = null;
     };
   } catch (error) {
+    stToolsStatus.state = 'error';
+    stToolsStatus.error = `fiber: ${error?.message ?? error}`;
+    debugLog(`st.tools: tools fiber not started: ${error?.stack ?? error}`);
     log(`[dsh-tools] tools fiber not started: ${error?.message ?? error}`, 'warn');
+    return () => {};
+  }
+}
+
+// ---- shared terminals: built-in skill (skills/shared-terminal/SKILL.md) ----
+//
+// The tools alone are not enough: sessions kept starting private dev servers
+// because nothing told them the shared terminal is the place for long-running
+// processes. A runtime skill ships the workflow (list → reuse/open → send with
+// `until` → read by cursor → restart in place) the same way the first-party
+// skill bundles register theirs, so it shows up in 技能 and in the model's
+// skill catalog of every Session.
+
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const ST_SKILL_NAME = 'shared-terminal';
+const ST_SKILL_DIR = join(MODULE_DIR, 'skills', ST_SKILL_NAME);
+const stSkillStatus = { state: 'pending', name: ST_SKILL_NAME, error: null };
+
+/** Minimal YAML front-matter reader (flat `key: value`, optional quotes). */
+function stParseFrontMatter(markdown) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(markdown);
+  if (match === null) return { meta: {}, body: markdown.trim() };
+  const meta = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const index = line.indexOf(':');
+    if (index <= 0) continue;
+    const key = line.slice(0, index).trim();
+    let value = line.slice(index + 1).trim();
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1);
+    }
+    if (key !== '') meta[key] = value;
+  }
+  return { meta, body: match[2].trim() };
+}
+
+export function stSkillDefinition(markdown = readFileSync(join(ST_SKILL_DIR, 'SKILL.md'), 'utf8')) {
+  const { meta, body } = stParseFrontMatter(markdown);
+  return {
+    name: meta.name || ST_SKILL_NAME,
+    description: meta.description || 'Run long-running processes in a shared terminal that every Session and the user can see.',
+    ...(meta.whenToUse ? { whenToUse: meta.whenToUse } : {}),
+    content: body,
+    source: 'runtime',
+    resourceBase: { kind: 'directory', path: ST_SKILL_DIR },
+  };
+}
+
+function captureSkills(ctx, log) {
+  try {
+    if (typeof ctx?.inject !== 'function') { stSkillStatus.state = 'unavailable'; return () => {}; }
+    const applySkills = { skills: (serviceCtx) => {
+      try {
+        const definition = stSkillDefinition();
+        const dispose = serviceCtx.skills.register(definition);
+        stSkillStatus.state = 'ready';
+        stSkillStatus.name = definition.name;
+        stSkillStatus.error = null;
+        debugLog(`st.skill: registered ${definition.name} (${definition.content.length} chars)`);
+        return () => { try { dispose?.(); } catch { /* already unregistered */ } };
+      } catch (error) {
+        stSkillStatus.state = 'error';
+        stSkillStatus.error = String(error?.stack ?? error);
+        debugLog(`st.skill: NOT registered: ${error?.stack ?? error}`);
+        log(`[dsh-tools] shared-terminal skill not registered: ${error?.message ?? error}`, 'warn');
+        return () => {};
+      }
+    } }.skills;
+    const fiber = ctx.inject(['skills'], applySkills);
+    return () => { try { fiber?.dispose(); } catch { /* already disposed */ } };
+  } catch (error) {
+    stSkillStatus.state = 'error';
+    stSkillStatus.error = `fiber: ${error?.message ?? error}`;
+    log(`[dsh-tools] skills fiber not started: ${error?.message ?? error}`, 'warn');
     return () => {};
   }
 }
@@ -3151,6 +3335,7 @@ export function apply(ctx) {
   const stopSubprocess = captureService(ctx, 'subprocess', (service) => { subprocessService = service; }, () => { subprocessService = null; }, log);
   const stopClientModules = captureService(ctx, 'clientModules', (service) => { clientModulesService = service; globalThis[CLIENT_MODULES_KEY] = service; }, () => { clientModulesService = null; }, log);
   const stopTools = captureToolServices(ctx, log);
+  const stopSkills = captureSkills(ctx, log);
   // v0.9.0: the auto suggested reply drafts from the LOGGED assistant text, so
   // subscribe to the Session event feed (turn/end). Events need no `inject`.
   let stopSessionEvents = () => {};
@@ -3170,7 +3355,7 @@ export function apply(ctx) {
   // still answered by the v0.6.0 fiber across three "hot" updates). Register
   // the real hook when present; keep the return value for bare test stubs.
   let tornDown = false;
-  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopTools, stopSubprocess, stopClientModules, stopFetch, stopRoute];
+  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopTools, stopSkills, stopSubprocess, stopClientModules, stopFetch, stopRoute];
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;
