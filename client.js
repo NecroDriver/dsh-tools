@@ -1552,6 +1552,184 @@ window.__ModuleLoader__.load({
     }
 
 
+    // ---- auto suggested reply: Session tracker (outside React) ----
+    //
+    // Why: the ghost component used to request a draft itself, on the falling
+    // edge of ITS OWN `running` prop. Composer instances are short-lived —
+    // switching Sessions, a Session controller rebind or a plugin hot reload
+    // remounts the whole conversation tree — so most instances were replaced
+    // before the turn ended and never asked (over 20 days of debug logs: 759
+    // instance starts vs 187 turn ends seen, i.e. ~73% never got there).
+    // The tracker lives at factory scope (and on `window`, so a client
+    // re-apply keeps it): every mounted composer feeds it the shell's GLOBAL
+    // per-Session status snapshot (`useSessionStatus`), it asks the Host once
+    // on each running falling edge of a Session that was on screen while it
+    // ran, and keeps the draft. The component then only renders whatever the
+    // tracker holds for its Session — the same instance, a remount, or a
+    // later visit (switched away and back) all show it.
+    const AUTO_SUGGEST_TTL_MS = 30 * 60_000;   // mirrors the Host-side cache
+    const AUTO_SUGGEST_HUB_VERSION = 1;
+    const AUTO_SUGGEST_HUB_KEY = '__dshToolsAutoSuggestHub';
+    function createAutoSuggestHub() {
+      const running = new Map();      // SessionId → last running flag observed
+      const engaged = new Set();      // Sessions on screen while running → one draft each
+      const drafts = new Map();       // SessionId → { key, draft, seq, time }
+      const dismissed = new Map();    // SessionId → draft key dismissed by typing
+      const pending = new Set();      // Sessions with a request in flight
+      const rerun = new Set();        // ...whose turn ended again meanwhile
+      const readers = new Map();      // SessionId → DOM text reader of the mounted composer
+      const mounts = new Map();       // SessionId → live instance count
+      const leftAt = new Map();       // SessionId → when its last instance unmounted
+      const aliases = new Map();      // SessionId → small log number (ids stay out of the log)
+      const listeners = new Set();
+      let api = null;                 // { call, beacon, flags, langOf } — bound by apply()
+      let turns = 0;
+      const now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now() : Date.now());
+      const alias = (id) => {
+        if (!aliases.has(id)) aliases.set(id, aliases.size + 1);
+        return aliases.get(id);
+      };
+      const emit = () => { for (const listener of listeners) listener(); };
+      const hub = {
+        version: AUTO_SUGGEST_HUB_VERSION,
+        bind(next) { api = next; },
+        alias,
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        get(id) {
+          const entry = drafts.get(id);
+          if (entry === undefined) return null;
+          if (dismissed.get(id) === entry.key) return null;
+          if (now() - entry.time > AUTO_SUGGEST_TTL_MS) {
+            drafts.delete(id);
+            return null;
+          }
+          return entry;
+        },
+        age(entry) { return Math.max(0, Math.round(now() - entry.time)); },
+        // Typing anything yourself dismisses the current suggestion for good.
+        dismiss(id) {
+          const entry = drafts.get(id);
+          if (entry === undefined || dismissed.get(id) === entry.key) return;
+          dismissed.set(id, entry.key);
+          emit();
+        },
+        // The composer of `id` is on screen while the Session runs.
+        engage(id) {
+          if (typeof id === 'string' && id !== '') engaged.add(id);
+        },
+        // Instance lifecycle: live counts and the gap since the previous
+        // instance of the same Session left (mount diagnostics), plus the
+        // DOM text reader for the Host's fallback when it has no logged turn.
+        mount(id, { running: runningAtMount = false, read = null } = {}) {
+          const live = mounts.get(id) ?? 0;
+          mounts.set(id, live + 1);
+          if (typeof read === 'function') readers.set(id, read);
+          const left = leftAt.get(id);
+          const gap = left === undefined ? null : Math.max(0, Math.round(now() - left));
+          if (api) api.beacon('autoSuggest-mount', { s: alias(id), running: runningAtMount === true, live, gap });
+          const startedAt = now();
+          return () => {
+            const rest = (mounts.get(id) ?? 1) - 1;
+            if (rest <= 0) {
+              mounts.delete(id);
+              leftAt.set(id, now());
+              readers.delete(id);
+            } else mounts.set(id, rest);
+            if (api) {
+              api.beacon('autoSuggest-unmount', {
+                s: alias(id), live: Math.max(rest, 0), life: Math.max(0, Math.round(now() - startedAt)),
+              });
+            }
+          };
+        },
+        // Feed the global snapshot: detect running falling edges for EVERY
+        // Session, including the ones whose composer is not mounted.
+        observe(snapshot) {
+          if (snapshot === null || typeof snapshot.forEach !== 'function') return;
+          snapshot.forEach((status, id) => {
+            if (typeof id !== 'string') return;
+            const before = running.get(id);
+            const isRunning = status?.running === true;
+            if (before === isRunning) return;
+            running.set(id, isRunning);
+            if (before === true) hub.turnEnd(id, 'status');
+          });
+          if (typeof snapshot.has === 'function' && snapshot.size < running.size) {
+            for (const id of running.keys()) {
+              if (snapshot.has(id)) continue;
+              running.delete(id);
+              engaged.delete(id);
+            }
+          }
+        },
+        // `running` of Session `id` fell. `source` is 'status' (global
+        // snapshot) or 'instance' (the composer's own flag, fallback when the
+        // shell exposes no snapshot — and a late echo otherwise, which the
+        // consumed engagement absorbs).
+        turnEnd(id, source) {
+          if (typeof id !== 'string' || id === '') return;
+          const watched = engaged.has(id);
+          if (api) api.beacon('autoSuggest-turn-end', { s: alias(id), source, watched, live: mounts.get(id) ?? 0 });
+          if (!watched) return;       // never on screen while running → browsing, not billing
+          engaged.delete(id);         // one draft per engagement
+          hub.request(id);
+        },
+        async request(id) {
+          if (api === null || api.flags.autoSuggest !== true) return;
+          if (pending.has(id)) { rerun.add(id); return; }
+          pending.add(id);
+          const key = `${id}#${(turns += 1)}`;
+          try {
+            let lastReply = '';
+            try { lastReply = readers.get(id)?.() ?? ''; } catch { /* DOM optional */ }
+            const result = await api.call('suggest.auto', {
+              sessionId: id, lang: api.langOf() === 'en' ? 'en' : 'zh',
+              lastReply: typeof lastReply === 'string' ? lastReply : '',
+            });
+            const text = result?.ok === true ? result.value?.draft : '';
+            if (api) {
+              api.beacon('autoSuggest-result', {
+                s: alias(id), ok: result?.ok === true,
+                len: typeof text === 'string' ? text.length : -1,
+                error: result?.error?.code ?? null,
+              });
+            }
+            if (typeof text === 'string' && text !== '') {
+              drafts.set(id, { key, draft: text, seq: result.value?.seq ?? 0, time: now() });
+              emit();
+            }
+          } catch (error) {
+            if (api) api.beacon('autoSuggest-call-fail', { message: String(error?.message ?? error) });
+            /* the ghost is optional — stay silent */
+          } finally {
+            pending.delete(id);
+            if (rerun.delete(id)) hub.request(id);
+          }
+        },
+      };
+      return hub;
+    }
+    // One tracker per window: a client re-apply (HMR graph sync, double
+    // refresh) keeps the drafts already in flight or stored.
+    let autoSuggestHubFallback = null;
+    function autoSuggestHub() {
+      try {
+        if (typeof window !== 'undefined') {
+          const existing = window[AUTO_SUGGEST_HUB_KEY];
+          if (existing?.version === AUTO_SUGGEST_HUB_VERSION) return existing;
+          const hub = createAutoSuggestHub();
+          window[AUTO_SUGGEST_HUB_KEY] = hub;
+          return hub;
+        }
+      } catch { /* fall through */ }
+      if (autoSuggestHubFallback === null) autoSuggestHubFallback = createAutoSuggestHub();
+      return autoSuggestHubFallback;
+    }
+
     function detectLang() {
       const lang = String(document.documentElement.lang ?? '').toLowerCase();
       return lang.startsWith('zh') ? 'zh' : 'en';
@@ -1898,6 +2076,8 @@ window.__ModuleLoader__.load({
           }
           ensureGenStyles();
           beacon('autoSuggest-reg', { ok: true });
+          // The tracker (factory scope) requests through this apply's connection.
+          autoSuggestHub().bind({ call, beacon, flags: featureFlags, langOf: () => lang });
 
           // Shared with the document-level Tab handler (plain DOM, below).
           const live = { suggestion: null, inputActions: null };
@@ -1945,76 +2125,81 @@ window.__ModuleLoader__.load({
             acceptSuggestion(editable, suggestion.draft);
           };
 
+          // v0.11.0: the component no longer requests anything. It (1) reports
+          // its lifecycle and its Session's `running` flag to the tracker,
+          // (2) feeds the global status snapshot to it, and (3) renders the
+          // draft the tracker holds for this Session.
           const GhostHost = (props) => {
-            const { sessionId, useSession, useInput, inputActions } = props ?? {};
+            const { sessionId, useSession, useInput, useSessionStatus, inputActions } = props ?? {};
             if (!propsLogged) {
               propsLogged = true;
               call('debug.beacon', { tag: 'autoSuggest.props', keys: Object.keys(props ?? {}).sort() }).catch(() => {});
             }
+            const hub = autoSuggestHub();
             const running = typeof useSession === 'function'
               ? (useSession((snapshot) => snapshot?.running === true) ?? false) : false;
             const draft = typeof useInput === 'function'
               ? (useInput((state) => (typeof state?.draft === 'string' ? state.draft : '')) ?? '') : '';
-            const [suggestion, setSuggestion] = React.useState(null);   // { key, draft, seq }
-            const [dismissedKey, setDismissedKey] = React.useState(null);
+            // The tracker owns the suggestion (null once dismissed/expired);
+            // this component only mirrors it.
+            const getSnapshot = React.useCallback(() => hub.get(sessionId), [hub, sessionId]);
+            const suggestion = React.useSyncExternalStore(hub.subscribe, getSnapshot);
             const bootstrapRef = React.useRef(null);
             const ghostRef = React.useRef(null);
             const hostRef = React.useRef(null);
             const previousRunningRef = React.useRef(running);
-            const generationRef = React.useRef(0);
-            const aliveRef = React.useRef(true);
             const aliveLoggedRef = React.useRef(false);
+            const shownKeyRef = React.useRef(null);
             const sessionRef = React.useRef(sessionId);
             sessionRef.current = sessionId;
 
+            // Instance lifecycle → tracker (live count, gap since the previous
+            // instance of this Session, DOM reader). `running` is the flag of
+            // the render that mounted this instance.
             React.useEffect(() => {
-              aliveRef.current = true;
-              return () => { aliveRef.current = false; };
-            }, []);
+              const unmount = hub.mount(sessionRef.current, { running, read: findLastAssistantText });
+              return unmount;
+            }, [hub, sessionId]);
 
-            // Turn finished (running true → false) → ask the Host once. Never
-            // on mount: switching to an idle Session must not bill the model.
+            // This composer's own `running` flag: engages the tracker while
+            // the Session runs on screen (one draft per engagement), and is
+            // the fallback edge detector when the shell exposes no global
+            // status snapshot. Never on mount: switching to an idle Session
+            // must not bill the model.
             React.useEffect(() => {
               const wasRunning = previousRunningRef.current;
               previousRunningRef.current = running;
+              const id = sessionRef.current;
               if (running) {
+                hub.engage(id);
                 if (!aliveLoggedRef.current) {
                   aliveLoggedRef.current = true;
-                  beacon('autoSuggest-alive', { id: typeof sessionRef.current === 'string', flag: featureFlags.autoSuggest });
+                  beacon('autoSuggest-alive', {
+                    id: typeof id === 'string', flag: featureFlags.autoSuggest, s: hub.alias(id),
+                  });
                 }
                 return;
               }
-              if (!wasRunning) return;
-              beacon('autoSuggest-turn-end', { id: typeof sessionRef.current === 'string', flag: featureFlags.autoSuggest });
-              if (featureFlags.autoSuggest !== true) return;
-              const id = sessionRef.current;
-              if (typeof id !== 'string' || id === '' || !aliveRef.current) return;
-              const key = `${id}#${++generationRef.current}`;
-              const request = { sessionId: id, lang: lang === 'en' ? 'en' : 'zh', lastReply: findLastAssistantText() };
-              Promise.resolve()
-                .then(() => call('suggest.auto', request))
-                .then((result) => {
-                  if (!aliveRef.current) return;
-                  const text = result?.ok === true ? result.value?.draft : '';
-                  beacon('autoSuggest-result', { ok: result?.ok === true, len: typeof text === 'string' ? text.length : -1, error: result?.error?.code ?? null });
-                  if (typeof text !== 'string' || text === '') return;
-                  setSuggestion({ key, draft: text, seq: result.value?.seq ?? 0 });
-                })
-                .catch((error) => {
-                  beacon('autoSuggest-call-fail', { message: String(error?.message ?? error) });
-                  /* the ghost is optional — stay silent */
-                });
-            }, [running]);
+              if (wasRunning) hub.turnEnd(id, 'instance');
+            }, [running, hub]);
+
+            // The shell's GLOBAL per-Session status snapshot: turn ends of
+            // Sessions whose composer is gone (switched away, remounting) are
+            // seen here, not by the instance that left.
+            const status = typeof useSessionStatus === 'function' ? useSessionStatus((snapshot) => snapshot) : null;
+            React.useEffect(() => {
+              if (status !== null) hub.observe(status);
+            }, [hub, status]);
 
             const empty = draft.trim() === '';
-            const active = suggestion !== null && dismissedKey !== suggestion.key ? suggestion : null;
+            const active = suggestion;
             const show = active !== null && empty && !running && featureFlags.autoSuggest === true;
 
             // Typing anything yourself dismisses the current suggestion for good.
             React.useEffect(() => {
-              if (empty || suggestion === null || dismissedKey === suggestion.key) return;
-              setDismissedKey(suggestion.key);
-            }, [empty, suggestion, dismissedKey]);
+              if (empty || suggestion === null) return;
+              hub.dismiss(sessionRef.current);
+            }, [empty, suggestion, hub]);
 
             React.useEffect(() => {
               live.suggestion = show ? active : null;
@@ -2104,6 +2289,13 @@ window.__ModuleLoader__.load({
               el.firstChild.textContent = active.draft;
               el.title = t('autoSuggestHint');
               el.hidden = false;
+              // Shown once per draft: `age` is how long ago the Host drafted
+              // it — small right after a turn, large when replayed on a
+              // later visit / remount.
+              if (shownKeyRef.current !== active.key) {
+                shownKeyRef.current = active.key;
+                beacon('autoSuggest-show', { s: hub.alias(sessionRef.current), age: hub.age(active) });
+              }
             }, [show, active]);
 
             return React.createElement('span', {

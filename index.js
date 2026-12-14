@@ -37,7 +37,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.10.2';
+const MODULE_VERSION = 'v0.11.0';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -704,19 +704,55 @@ async function handleDevReload() {
 }
 
 const SUGGEST_MAX_INPUT = 24000;   // chars of context sent to the model
-const SUGGEST_MAX_TOKENS = 220;
+const SUGGEST_MAX_TOKENS = 320;    // room for a 1-3 sentence instruction that carries paths/identifiers
 const OPTIMIZE_MAX_INPUT = 24000;
 const OPTIMIZE_MAX_TOKENS = 900;
 const ASSIST_TIMEOUT_MS = 60000;
 
 const SUGGEST_SYSTEMS = {
-  zh: '你在帮用户给 AI 编程助手写回复。下面给出 AI 助手最近一轮的回复内容。请站在用户角度起草一条简短的「意向回复」：用户看完这轮回复后最可能想说的话，例如确认方案、追问细节、要求修改、表达感谢或给出下一步指令。直接输出回复正文本身：1~3 句、口语自然、与输入语言一致，不要任何解释、引号、标题或多余格式。',
-  en: 'You draft the user\'s next reply to an AI coding assistant. The latest assistant reply is provided below. Write the short "intent reply" the user most likely wants to send after reading it — e.g. confirm the plan, ask a follow-up, request a change, thank, or give the next instruction. Output only the reply text itself: 1-3 sentences, natural tone, same language as the input, no explanations, quotes, headings or extra formatting.',
+  zh: `你在为用户起草下一条发给 AI 编程助手的消息。下面给出 AI 助手最近一轮的回复内容。这条消息的读者是 AI 而不是人，所以要写「给 AI 的指令」，不要写口语对话。
+
+写法要求：
+1. 开头就点明意图：用直接指令，或「确认：/继续：/修改：/补充：/回答：」这类前缀，让 AI 一眼看出要它做什么。
+2. 去掉拟人化：不要寒暄、客套、感谢、致歉、情绪词和语气词（如「好的」「麻烦你了」「辛苦了」「谢谢」「请帮我」「我觉得」），不要 emoji。
+3. 自包含：把上一轮回复里与决策有关的关键信息（路径、文件名、日期/版本、标识符、数值、选项编号或名称）原样写进来，不要用「那个」「上面说的」这类指代。
+4. 只在确有依据时补一句范围或验收（如「只改 X，不要动 Y」）；不要编造上一轮没有的需求、参数、结论或用户没给过的信息。
+5. 上一轮在等用户决策时，写出最可能的那个选项；实在无法推断，就让 AI 按最保守/默认方案继续，不要替用户臆造答案。
+6. 长度 1~3 句；确需列多条要求时分行，每行一条。与输入语言一致。
+
+只输出这条消息正文本身：不要解释、不要引号、不要标题或代码围栏。`,
+  en: `You draft the next message the user will send to an AI coding assistant. The latest assistant reply is provided below. The reader is an AI, not a person: write an instruction to the AI, not a chat message.
+
+Rules:
+1. Lead with the intent — a direct instruction or a short prefix such as "Confirm: / Continue: / Change: / Clarify: / Answer:" — so the AI sees at once what to do.
+2. No anthropomorphism: no greetings, pleasantries, thanks, apologies, emotional filler or chatty particles ("ok", "thanks", "please", "sorry", "could you", "I think"), no emoji.
+3. Self-contained: carry over verbatim the decision-relevant specifics from the reply (paths, file names, dates/versions, identifiers, numbers, option labels) — never refer to them as "that" or "as above".
+4. Add one line of scope or acceptance only when it follows from the reply (e.g. "only touch X, leave Y alone"); never invent requirements, parameters, conclusions or facts the reply does not contain.
+5. When the reply is waiting for a decision, state the most likely option explicitly; if nothing can be inferred, tell the AI to proceed with the safest/default option — do not make up an answer for the user.
+6. Length: 1-3 sentences; one requirement per line if several are really needed. Same language as the input.
+
+Output only the message text itself: no explanations, quotes, headings or code fences.`,
 };
 
 const OPTIMIZE_SYSTEMS = {
-  zh: '你在帮用户优化写给 AI 编程助手的提示词。下面是用户草拟的提示词原文。请改写为对 AI 更易懂、更易执行的版本：明确目标、补齐缺失的上下文与约束、理顺结构（可分点），但不改变用户的意图、语言和技术选型。保留原文中的代码、路径、标识符与专有名词。直接输出优化后的提示词本身，不要任何解释、前后缀、引号或代码围栏。',
-  en: 'You improve prompts written to an AI coding assistant. The user\'s draft prompt is provided below. Rewrite it into a version the AI can understand and execute more easily: make the goal explicit, fill in missing context and constraints, and organize the structure (bullet points are fine) — without changing the user\'s intent, language, or technology choices. Preserve any code, paths, identifiers, and proper nouns from the original. Output only the improved prompt itself: no explanations, wrappers, quotes, or code fences.',
+  zh: `你在帮用户优化写给 AI 编程助手的提示词。下面是用户草拟的提示词原文。这条提示词的读者是 AI：目标是把原文改写成 AI 一眼能懂、能直接执行的指令。
+
+改写要求：
+1. 明确目标与期望结果；补齐原文缺失但必需的上下文与约束（范围、边界、不做什么）；理顺结构，必要时按「目标 / 约束 / 步骤或验收」分点，每点一行。
+2. 去掉拟人化表达：寒暄、客套、感谢、致歉、情绪词和语气词（如「你好」「麻烦你了」「辛苦了」「谢谢」「帮我看下」「我觉得」）一律删除或改成直接指令；不要新增任何客套。
+3. 不改变用户的意图、语言与技术选型，不新增原文没有的需求、参数或结论；原文信息不足时不要臆测，只把已有信息写清楚。
+4. 保留原文中的代码、路径、标识符、专有名词与数字，原样照抄，不改写也不翻译。
+
+只输出优化后的提示词本身：不要解释、前后缀、引号或代码围栏。`,
+  en: `You improve a prompt the user is about to send to an AI coding assistant. The user's draft is provided below. The reader is an AI: rewrite the draft into an instruction the AI can understand at a glance and execute directly.
+
+Rules:
+1. Make the goal and expected outcome explicit; fill in context and constraints the draft needs but lacks (scope, boundaries, what NOT to do); organize it — when useful as "Goal / Constraints / Steps or acceptance", one point per line.
+2. Strip anthropomorphic phrasing: greetings, pleasantries, thanks, apologies, emotional filler and chatty particles ("hi", "please", "thanks", "sorry", "could you take a look", "I think") are deleted or turned into direct instructions; add no new pleasantries.
+3. Do not change the user's intent, language or technology choices, and do not invent requirements, parameters or conclusions the draft does not contain; when the draft lacks information, do not guess — state clearly only what is given.
+4. Preserve code, paths, identifiers, proper nouns and numbers from the draft verbatim — never rewrite or translate them.
+
+Output only the improved prompt itself: no explanations, wrappers, quotes, or code fences.`,
 };
 
 const COMMIT_MAX_TOKENS = 200;

@@ -839,9 +839,13 @@ const runEffects = async () => {
   check('aria-expanded resets after close',
     findAll(chipTree, byClass('dsh-tools-usageChip'))[0]?.props['aria-expanded'] === 'false');
 
-  // 8b) v0.9.0 auto suggested reply: ghost text after a turn, Tab accepts,
-  // typing dismisses. The composer card / overlay anchor / editor are fake
-  // DOM nodes wired by hand (closest + querySelector).
+  // 8a3) Auto suggested reply (v0.9.0, reworked in v0.11.0): the composer
+  // component only renders what the factory-scope tracker holds. The tracker
+  // follows the GLOBAL per-Session status snapshot (useSessionStatus), so a
+  // turn that ends while the Session's composer is gone (switched away,
+  // remounting) still gets its draft and the next instance shows it. The
+  // composer card / overlay anchor / editor are fake DOM nodes wired by hand
+  // (closest + querySelector).
   const ghostReg = registrations.find((r) => r.id === 'dsh-tools-auto-suggest');
   check('auto-suggest registered on the composer overlay', ghostReg?.slot === 'conversation.input.overlay');
   const editorNode = fakeElement('div');
@@ -855,51 +859,97 @@ const runEffects = async () => {
   cardNode.contains = (node) => node === editorNode || node === cardNode;
   const bootstrapNode = fakeElement('span');
   bootstrapNode.closest = (sel) => (sel === '[data-composer-card]' ? cardNode : null);
-  const sessionSnapshot = { running: true };
+  // The shell publishes a NEW Map per status change; `sessionSnapshots` are
+  // the per-Session `useSession` snapshots, `statusSnapshot` the global one.
+  let statusSnapshot = new Map();
+  const publishStatus = (entries) => { statusSnapshot = new Map(entries); };
+  const sessionSnapshots = { s2: { running: false }, s3: { running: false } };
   const inputState = { draft: '' };
   const setDraftCalls = [];
-  const ghostProps = {
-    sessionId: 's2',
-    useSession: (select) => select(sessionSnapshot),
+  const ghostPropsFor = (id) => ({
+    sessionId: id,
+    useSession: (select) => select(sessionSnapshots[id]),
+    useSessionStatus: (select) => select(statusSnapshot),
     useInput: (select) => select(inputState),
     inputActions: { setDraft: (text) => { setDraftCalls.push(text); inputState.draft = text; } },
+  });
+  const ghostInstances = () => [...react.instances].filter(([key]) => key.startsWith('GhostHost#'));
+  // Like React: the cleanup returned by the previous run of an effect fires
+  // before the body re-runs. MiniReact replaces slot.value on every render,
+  // so the cleanups live per hook index on the instance.
+  const runGhostEffect = (inst, index, slot) => {
+    if (slot.kind !== 'effect' || !slot.value?.fn) return;
+    inst.cleanups ??= [];
+    if (typeof inst.cleanups[index] === 'function') {
+      try { inst.cleanups[index](); } catch (error) { console.error('FAIL ghost cleanup:', error); process.exitCode = 1; }
+    }
+    let cleanup = null;
+    try { cleanup = slot.value.fn(); } catch (error) { console.error('FAIL ghost effect:', error); process.exitCode = 1; }
+    inst.cleanups[index] = typeof cleanup === 'function' ? cleanup : null;
   };
   const runGhostEffects = async () => {
-    for (const [instKey, inst] of react.instances) {
-      if (!instKey.startsWith('GhostHost#')) continue;
-      for (const slot of inst.slots.values()) {
-        if (slot.kind === 'effect' && slot.value?.fn) {
-          try { slot.value.fn(); } catch (error) { console.error('FAIL ghost effect:', error); process.exitCode = 1; }
-        }
-      }
+    for (const [, inst] of ghostInstances()) {
+      for (const [index, slot] of inst.slots.entries()) runGhostEffect(inst, index, slot);
     }
     await settle(); await settle();
   };
-  const renderGhost = async () => {
-    const tree = materialize(react, react.createElement(ghostReg.render, ghostProps), 'ghost', []);
+  let lastGhostTree = null;
+  const renderGhost = async (props = ghostPropsFor('s2')) => {
+    const tree = materialize(react, react.createElement(ghostReg.render, props), 'ghost', []);
+    lastGhostTree = tree;
     const hostSpan = findAll(tree, byClass('dsh-tools-ghostHost'))[0];
     hostSpan.props.ref(bootstrapNode);   // materialize's stand-in has no card → re-point
     await runGhostEffects();
     return tree;
   };
+  // A real unmount: effect cleanups run, the ref detaches (ghost node
+  // removed) and the instance is forgotten — the next render is a remount.
+  const unmountGhost = () => {
+    findAll(lastGhostTree, byClass('dsh-tools-ghostHost'))[0]?.props.ref(null);
+    for (const [, inst] of ghostInstances()) {
+      for (const cleanup of inst.cleanups ?? []) {
+        if (typeof cleanup !== 'function') continue;
+        try { cleanup(); } catch (error) { console.error('FAIL ghost cleanup:', error); process.exitCode = 1; }
+      }
+    }
+    react.instances.forEach((_, key) => { if (key.startsWith('GhostHost#')) react.instances.delete(key); });
+  };
   const ghostEl = () => hostNode.children.find((c) => c.className === 'dsh-tools-ghost');
-  await renderGhost();                                   // mounted while a turn is running
-  check('no request while the turn is running', calls.filter((c) => c.method === 'suggest.auto').length === 0);
-  check('ghost node created hidden in the overlay anchor', ghostEl()?.hidden === true && ghostEl()?.children.length === 2);
-  sessionSnapshot.running = false;                       // turn finished
+  const autoCalls = () => calls.filter((c) => c.method === 'suggest.auto');
+  const beacons = (tag) => calls.filter((c) => c.method === 'debug.beacon' && c.payload?.tag === tag).map((c) => c.payload);
+
+  // a) mounted while the turn is running
+  publishStatus([['s2', { running: true }]]);
+  sessionSnapshots.s2.running = true;
   await renderGhost();
-  const autoCalls = calls.filter((c) => c.method === 'suggest.auto');
-  check('turn end requests exactly one suggestion', autoCalls.length === 1, `calls=${autoCalls.length}`);
-  check('request carries sessionId/lang and a DOM fallback', autoCalls[0]?.payload?.sessionId === 's2'
-    && autoCalls[0]?.payload?.lang === 'zh' && typeof autoCalls[0]?.payload?.lastReply === 'string');
-  await renderGhost();                                   // state now holds the draft → show
+  check('no request while the turn is running', autoCalls().length === 0);
+  check('ghost node created hidden in the overlay anchor', ghostEl()?.hidden === true && ghostEl()?.children.length === 2);
+  const firstMount = beacons('autoSuggest-mount').at(-1);
+  check('mount beacon: first instance, running, no predecessor',
+    firstMount?.s === 1 && firstMount?.running === true && firstMount?.live === 0 && firstMount?.gap === null);
+  check('alive beacon carries the session number', beacons('autoSuggest-alive').at(-1)?.s === 1
+    && beacons('autoSuggest-alive').at(-1)?.flag === true);
+
+  // b) the turn ends while the user stayed: both detectors see it, one request
+  publishStatus([['s2', { running: false }]]);
+  sessionSnapshots.s2.running = false;
+  await renderGhost();
+  check('turn end requests exactly one suggestion', autoCalls().length === 1, `calls=${autoCalls().length}`);
+  check('request carries sessionId/lang and a DOM fallback', autoCalls()[0]?.payload?.sessionId === 's2'
+    && autoCalls()[0]?.payload?.lang === 'zh' && typeof autoCalls()[0]?.payload?.lastReply === 'string');
+  const stayEnds = beacons('autoSuggest-turn-end');
+  check('turn-end beacons: one watched edge, the echo of the other path not watched',
+    stayEnds.length === 2 && stayEnds.filter((e) => e.watched === true).length === 1 && stayEnds.every((e) => e.s === 1 && e.live === 1));
+  await renderGhost();                                   // tracker holds the draft → show
   check('ghost shows the drafted text when the composer is empty', ghostEl()?.hidden === false
     && ghostEl()?.firstChild?.textContent === '好的，我先看一下这个分支规则。');
   check('ghost aligned to the editor line and labelled', ghostEl()?.style?.top === '12px'
     && ghostEl()?.style?.left === '14px' && ghostEl()?.title?.includes('Tab'));
   check('keycap rendered', ghostEl()?.children?.[1]?.textContent === 'Tab');
+  check('show beacon reports the session number and the draft age',
+    beacons('autoSuggest-show').at(-1)?.s === 1 && typeof beacons('autoSuggest-show').at(-1)?.age === 'number');
   await renderGhost();                                   // re-run effects: still one request
-  check('no duplicate request on re-render', calls.filter((c) => c.method === 'suggest.auto').length === 1);
+  check('no duplicate request on re-render', autoCalls().length === 1);
   // Tab inside the editor accepts the ghost through inputActions.setDraft.
   let prevented = 0;
   const tabTarget = { closest: (sel) => (sel === '[data-composer-card]' ? cardNode
@@ -919,6 +969,51 @@ const runEffects = async () => {
     key: 'Tab', target: tabTarget, preventDefault() { prevented += 1; }, stopPropagation() {},
   }));
   check('Tab is untouched without a suggestion', prevented === 1 && setDraftCalls.length === 1);
+
+  // c) switched away before the turn ended, back after it: the draft is
+  //    waiting (the v0.11.0 fix for "时灵时不灵").
+  publishStatus([['s2', { running: true }]]);
+  sessionSnapshots.s2.running = true;                   // next turn starts while s2 is on screen
+  await renderGhost();
+  check('new turn on screen: no request yet', autoCalls().length === 1);
+  unmountGhost();                                        // user switches away (composer gone)
+  publishStatus([['s2', { running: false }]]);          // the turn ends with nobody watching
+  sessionSnapshots.s2.running = false;
+  check('turn end with no composer mounted: nothing requested yet', autoCalls().length === 1);
+  await renderGhost(ghostPropsFor('s3'));                // another Session's composer feeds the snapshot
+  check("the away Session's turn end is requested through the global snapshot",
+    autoCalls().length === 2 && autoCalls()[1]?.payload?.sessionId === 's2');
+  const awayEnd = beacons('autoSuggest-turn-end').at(-1);
+  check('turn-end beacon: status path, watched, no live composer',
+    awayEnd?.source === 'status' && awayEnd?.watched === true && awayEnd?.live === 0 && awayEnd?.s === 1);
+  check('the idle Session itself is not billed', !autoCalls().some((c) => c.payload?.sessionId === 's3'));
+  await renderGhost(ghostPropsFor('s3'));                // let the async draft land
+  unmountGhost();                                        // back to the first Session
+  await renderGhost(ghostPropsFor('s2'));
+  check('switching back shows the draft without a new request', ghostEl()?.hidden === false && autoCalls().length === 2);
+  const backMount = beacons('autoSuggest-mount').at(-1);
+  check('mount beacon: predecessor gap measured, idle at mount',
+    backMount?.s === 1 && backMount?.running === false && typeof backMount?.gap === 'number');
+
+  // d) the composer is remounted right at the turn end (controller rebind,
+  //    hot reload): the new instance mounts idle and never sees the falling
+  //    edge itself — the tracker still does.
+  publishStatus([['s2', { running: true }]]);
+  sessionSnapshots.s2.running = true;
+  await renderGhost();
+  check('third turn on screen: no request yet', autoCalls().length === 2);
+  unmountGhost();
+  publishStatus([['s2', { running: false }]]);          // ends during the gap
+  sessionSnapshots.s2.running = false;
+  await renderGhost();                                   // remounts idle
+  check('remount at the turn end still gets the draft', autoCalls().length === 3 && autoCalls()[2]?.payload?.sessionId === 's2');
+  const remount = beacons('autoSuggest-mount').at(-1);
+  check('remount beacon: same Session, tiny gap, idle at mount',
+    remount?.s === 1 && remount?.running === false && typeof remount?.gap === 'number' && remount.gap < 1000);
+  await renderGhost();
+  check('the remounted composer shows the draft', ghostEl()?.hidden === false
+    && ghostEl()?.firstChild?.textContent === '好的，我先看一下这个分支规则。');
+  check('unmount beacon reports the instance lifetime', typeof beacons('autoSuggest-unmount').at(-1)?.life === 'number');
 
   // 8a2) ↑/↓ history recall writes through the composer bridge (official
   // setDraft) once the ghost component published InputActions; no selectAll +

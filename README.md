@@ -26,7 +26,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 With HMR enabled the new version goes live without restarting the app: a saved
 `client.js` is remounted in every open window within ~0.5 s (or use 更多 →
 重载插件 to force it). Every release is tagged
-(`v0.9.3`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.11.0`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -59,8 +59,12 @@ session (`dsh web`) nothing is rendered.
 
 A **生成 / Generate** button in the composer's trailing controls (between the
 model picker and the send button). Clicking it sends the last assistant reply
-to the Host, which asks the configured model for a short intended-reply draft
-(1–3 sentences, same language as the conversation) and fills it into the input
+to the Host, which asks the configured model for the next message the user
+would send — written **as an instruction to the AI, not as a chat message**:
+intent first (`确认：/继续：/修改：…`), no greetings, thanks or other
+anthropomorphic filler, the decision-relevant specifics (paths, dates,
+identifiers, numbers) carried over verbatim so the draft stands on its own,
+1–3 sentences in the language of the conversation. The draft fills the input
 box, replacing whatever was typed. The button shows a spinner while streaming
 and surfaces `[code] message` on failure. If no assistant reply exists yet it
 says so and does nothing.
@@ -70,9 +74,11 @@ says so and does nothing.
 An **优化 / Optimize** button next to Generate. It takes the current composer
 text and rewrites it into a prompt the AI understands and executes more easily
 (goal, context, constraints, structured steps — intent, language, and tech
-choices preserved). While Generate or Optimize is streaming, the composer is
-locked (read-only) so the draft cannot race your keystrokes; it unlocks on
-success or failure.
+choices preserved). It also **strips anthropomorphic phrasing** — greetings,
+thanks, "麻烦你了", hedges — and turns it into direct instructions; code,
+paths, identifiers and numbers are kept verbatim. While Generate or Optimize
+is streaming, the composer is locked (read-only) so the draft cannot race your
+keystrokes; it unlocks on success or failure.
 
 ### 4. Input history (composer, ↑/↓)
 
@@ -201,17 +207,23 @@ are left alone; keyboard focus stays in the composer.
 ### 9. Auto suggested reply (composer, grey ghost text — Tab accepts)
 
 After **every completed AI turn** the composer shows a short **意向回复 / suggested
-reply** — 1–3 sentences the model drafts as what you would plausibly answer — as
-**grey ghost text inside the empty input**, covering the placeholder. Nothing is
-inserted on its own:
+reply** — 1–3 sentences the model drafts as the instruction you would plausibly
+send next (same AI-directed style as the Generate button: intent first, no
+pleasantries, specifics carried over) — as **grey ghost text inside the empty
+input**, covering the placeholder. Nothing is inserted on its own:
 
 - press **Tab** in the composer to accept it — the text lands in the input
   (caret at the end) and you edit or send it like anything you typed;
 - type anything yourself and the ghost **disappears immediately**; it does not
   come back when you clear the draft — only the next finished turn produces a
   new one;
-- it also hides while a turn is running, and switching to an idle session never
-  triggers a draft (no model call without a finished turn).
+- it also hides while a turn is running. The draft belongs to the **session**,
+  not to the composer (v0.11.0): switch to another session while a turn is
+  still running and come back after it finished — or let the composer remount
+  (session controller rebind, plugin hot reload) right at the turn end — and
+  the ghost is still there. Only sessions that were on screen **while
+  running** get a draft; opening an idle session you never watched run never
+  calls the model.
 
 The draft comes from the **logged** assistant message (the Host listens to the
 Session event feed for `turn/end` and drafts from the last assistant text of
@@ -324,6 +336,27 @@ started it (only with the Host).
   capture-phase `keydown` listener on `document`, accepted through the slot's
   `inputActions.setDraft` (fallback: select-all + `insertText`); a non-empty
   `useInput` draft dismisses the current suggestion until the next turn ends.
+- Drafts outlive the composer instance (v0.11.0): the ghost component used to
+  request `suggest.auto` itself when its own `useSession(s => s.running)` fell,
+  and never on mount. Composer instances are short-lived — switching sessions,
+  a session controller rebind or a plugin hot reload remounts the whole
+  conversation tree — so over 20 days of debug logs ~73% of instances were
+  replaced before their turn ended and the ghost stayed empty ("时灵时不灵").
+  A factory-scope tracker (kept on `window` across client re-applies) now owns
+  the request: every mounted composer feeds it the shell's global per-session
+  status snapshot (`useSessionStatus`), it detects each session's running
+  falling edge, requests a draft when that session was on screen while running
+  (one draft per engagement), and stores the result per session for 30 min.
+  The component only renders what the tracker holds (`useSyncExternalStore`)
+  and reports its lifecycle; the composer's own `running` flag remains the
+  fallback edge detector when the shell exposes no status snapshot.
+  Diagnostics in the host debug log: `autoSuggest-mount` (session number, flag
+  at mount, live instance count, gap since the previous instance of the same
+  session left — a few ms means a remount, seconds or minutes a switch back),
+  `autoSuggest-unmount` (instance lifetime), `autoSuggest-turn-end` (detector
+  path, whether the session was watched, live composers), `autoSuggest-show`
+  (how long ago the Host drafted it — small right after a turn, large when
+  replayed on a later visit).
 - One listener per window (v0.9.1): the app's HMR can re-apply a bundle's
   client module without running the previous cleanup (a profile-graph sync
   after a reinstall, a double refresh). Two live ↑/↓ history listeners then
@@ -391,7 +424,8 @@ started it (only with the Host).
   with a mini React: guide-type registration, tab body mount, groups, badges,
   diff view, checkboxes, partial commit flow, push, quick phrases, the usage
   chip (wide + rail), its popover (buckets/chart/meta) and Escape handling,
-  disposal.
+  the auto-suggest tracker (turn end while switched away, remount at the turn
+  end, mount/unmount/turn-end/show beacons), disposal.
 - `node scripts/test-two-stage.cjs` — the hidden two-stage restart helper
   against dummy processes (needs the Electron node binary wiring it uses).
 - `node scripts/test-auto-suggest.mjs` — auto suggested reply: last-assistant

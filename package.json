@@ -1,6 +1,6 @@
 {
   "name": "dsh-tools",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "Desktop utilities for DeepSeek Harness: reload plugins / restart, Generate & Optimize, input history, Source Control panel, shared terminals (Host-level PTYs every session's AI can read and drive, with a built-in shared-terminal skill), quick phrases, today's token usage, and an auto suggested reply (grey ghost text, Tab accepts) after each AI turn.",
   "author": "NecroDriver",
   "license": "MIT",
