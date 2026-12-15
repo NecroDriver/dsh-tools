@@ -18,12 +18,16 @@ const check = (name, ok, detail = '') => {
 
 // --- fake LLM: counts streams, returns a fixed two-chunk reply -------------
 let streamCalls = 0;
+let lastSystem = '';
+let lastMaxTokens = 0;
 const fakeLlm = {
   async prepareCall(config, signal) {
+    lastMaxTokens = config?.maxTokens ?? 0;
     return {
       config: { provider: config.provider, model: config.model },
-      async *stream() {
+      async *stream(options) {
         streamCalls += 1;
+        lastSystem = String(options?.system ?? '');
         yield { type: 'text-delta', text: '好的，' };
         yield { type: 'text-delta', text: '我来看一下这个分支规则。' };
       },
@@ -123,6 +127,8 @@ onSessionEvent(session, log[5]);
 const before = streamCalls;
 r = await post('suggest.auto', { sessionId: 's-1', lang: 'zh' });
 check('completed turn → ok with the drafted text', r.body?.result?.ok === true && r.body.result.value.draft === '好的，我来看一下这个分支规则。', JSON.stringify(r.body?.result));
+check('suggest prompt forbids restating the previous reply', lastSystem.includes('绝不复述上一轮回复') && lastSystem.includes('不要分点、编号列表'));
+check('suggest output is capped for a short one-sentence draft', lastMaxTokens === 128, `maxTokens=${lastMaxTokens}`);
 check('draft carries the turn-end seq', r.body?.result?.value?.seq === 5);
 r = await post('suggest.auto', { sessionId: 's-1', lang: 'zh' });
 check('second ask for the same turn is served from cache (no extra stream)', r.body?.result?.ok === true && streamCalls === before + 1, `streams=${streamCalls - before}`);

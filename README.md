@@ -229,7 +229,11 @@ The draft comes from the **logged** assistant message (the Host listens to the
 Session event feed for `turn/end` and drafts from the last assistant text of
 that turn — never from scraped DOM), follows the **生成 / 优化 model** setting,
 is cached per session for 30 minutes (re-renders and retries never re-bill the
-model), and subagent sessions are skipped. Switch it off in Tools settings with
+model), and subagent sessions are skipped. The draft is kept to one short
+instruction (≤30 汉字): the model is told **not to restate the previous reply**
+— no re-listing its plan, paths, change points or acceptance items — only the
+user's decision / next step, naming an option or value only when one must be
+picked (output capped at 128 tokens). Switch it off in Tools settings with
 **AI 回复结束后自动生成灰色意向回复 / Auto suggested reply**.
 
 ### 10. Shared terminals (right sidebar「共享终端」tab + popup window)

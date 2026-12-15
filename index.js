@@ -37,7 +37,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.11.0';
+const MODULE_VERSION = 'v0.11.1';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -704,21 +704,22 @@ async function handleDevReload() {
 }
 
 const SUGGEST_MAX_INPUT = 24000;   // chars of context sent to the model
-const SUGGEST_MAX_TOKENS = 320;    // room for a 1-3 sentence instruction that carries paths/identifiers
+const SUGGEST_MAX_TOKENS = 128;    // one short instruction — long output only repeats the reply
 const OPTIMIZE_MAX_INPUT = 24000;
 const OPTIMIZE_MAX_TOKENS = 900;
 const ASSIST_TIMEOUT_MS = 60000;
 
 const SUGGEST_SYSTEMS = {
-  zh: `你在为用户起草下一条发给 AI 编程助手的消息。下面给出 AI 助手最近一轮的回复内容。这条消息的读者是 AI 而不是人，所以要写「给 AI 的指令」，不要写口语对话。
+  zh: `你在为用户起草下一条发给 AI 编程助手的消息。下面给出 AI 助手最近一轮的回复内容。这条消息的读者是 AI 不是人，写「给 AI 的指令」，不要写口语对话。
 
 写法要求：
 1. 开头就点明意图：用直接指令，或「确认：/继续：/修改：/补充：/回答：」这类前缀，让 AI 一眼看出要它做什么。
 2. 去掉拟人化：不要寒暄、客套、感谢、致歉、情绪词和语气词（如「好的」「麻烦你了」「辛苦了」「谢谢」「请帮我」「我觉得」），不要 emoji。
-3. 自包含：把上一轮回复里与决策有关的关键信息（路径、文件名、日期/版本、标识符、数值、选项编号或名称）原样写进来，不要用「那个」「上面说的」这类指代。
-4. 只在确有依据时补一句范围或验收（如「只改 X，不要动 Y」）；不要编造上一轮没有的需求、参数、结论或用户没给过的信息。
-5. 上一轮在等用户决策时，写出最可能的那个选项；实在无法推断，就让 AI 按最保守/默认方案继续，不要替用户臆造答案。
-6. 长度 1~3 句；确需列多条要求时分行，每行一条。与输入语言一致。
+3. 绝不复述上一轮回复：助手自己说过什么它自己知道。不要重抄它的方案、文件/路径清单、改动点、步骤、验收项或结论，不要把整份方案再列一遍。只写用户的决定或下一步，例如「确认，按方案 A 改。」「继续。」「就按默认的来。」。
+4. 只有必须在多个选项或具体值之间挑一个时，才写出那个选项名/编号/值；不用「那个」「上面说的」这类指代，也不必原样抄上一轮已经写明的细节。
+5. 只在确有依据时补一句范围或验收（如「只改 X，不要动 Y」）；不要编造上一轮没有的需求、参数、结论或用户没给过的信息。
+6. 上一轮在等用户决策时，写出最可能的那个选项；实在无法推断，就让 AI 按最保守/默认方案继续，不要替用户臆造答案。
+7. 极简：一句话，通常不超过 30 个汉字。不要分点、编号列表、小标题或代码块。与输入语言一致。
 
 只输出这条消息正文本身：不要解释、不要引号、不要标题或代码围栏。`,
   en: `You draft the next message the user will send to an AI coding assistant. The latest assistant reply is provided below. The reader is an AI, not a person: write an instruction to the AI, not a chat message.
@@ -726,10 +727,11 @@ const SUGGEST_SYSTEMS = {
 Rules:
 1. Lead with the intent — a direct instruction or a short prefix such as "Confirm: / Continue: / Change: / Clarify: / Answer:" — so the AI sees at once what to do.
 2. No anthropomorphism: no greetings, pleasantries, thanks, apologies, emotional filler or chatty particles ("ok", "thanks", "please", "sorry", "could you", "I think"), no emoji.
-3. Self-contained: carry over verbatim the decision-relevant specifics from the reply (paths, file names, dates/versions, identifiers, numbers, option labels) — never refer to them as "that" or "as above".
-4. Add one line of scope or acceptance only when it follows from the reply (e.g. "only touch X, leave Y alone"); never invent requirements, parameters, conclusions or facts the reply does not contain.
-5. When the reply is waiting for a decision, state the most likely option explicitly; if nothing can be inferred, tell the AI to proceed with the safest/default option — do not make up an answer for the user.
-6. Length: 1-3 sentences; one requirement per line if several are really needed. Same language as the input.
+3. Never restate the previous reply: the assistant already knows what it said. Do not re-list its plan, file/path lists, change points, steps, acceptance items or conclusions. Write only the user's decision or next step, e.g. "Confirm: go with plan A.", "Continue.", "Use the default."
+4. Name an option or value only when you must pick one among several; never refer to things as "that" or "as above", but do not copy details the reply already spelled out.
+5. Add one line of scope or acceptance only when it follows from the reply (e.g. "only touch X, leave Y alone"); never invent requirements, parameters, conclusions or facts the reply does not contain.
+6. When the reply is waiting for a decision, state the most likely option explicitly; if nothing can be inferred, tell the AI to proceed with the safest/default option — do not make up an answer for the user.
+7. Ultra-short: one sentence, usually under 15 words. No bullets, numbered lists, headings or code blocks. Same language as the input.
 
 Output only the message text itself: no explanations, quotes, headings or code fences.`,
 };
