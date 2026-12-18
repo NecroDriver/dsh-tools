@@ -216,6 +216,7 @@ let lastRunKind = 'pull';
 let procPollCount = 0;
 const stTerminals = [];   // v0.10.0 shared terminals the stubs serve
 let stIncrementalReads = 0;
+const stReadLines = ['PS D:\\proj> ', '[AI 1a2b3c4d] pnpm dev', 'ready on http://localhost:3000 (updated)', 'compiled in 120ms']; // v0.12.0 search corpus
 const stubs = {
   'settings.get': () => ({ ok: true, value: { settings: {
     features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true },
@@ -310,6 +311,30 @@ const stubs = {
     };
   },
   'st.send': (payload) => ({ ok: true, value: { id: payload?.id } }),
+  // v0.12.0 search: every literal occurrence in the transcript above. The
+  // console search passes id; the all-terminal search passes none and gets
+  // one group per terminal.
+  'st.search': (payload) => {
+    const scan = () => {
+      const needle = payload?.matchCase ? payload.query : payload.query.toLowerCase();
+      const matches = [];
+      stReadLines.forEach((text, line) => {
+        const hay = payload?.matchCase ? text : text.toLowerCase();
+        let at = hay.indexOf(needle);
+        while (at !== -1 && matches.length < (payload?.maxMatches ?? 50)) {
+          matches.push({ line, col: at, length: payload.query.length, text, textCol: at });
+          at = hay.indexOf(needle, at + Math.max(payload.query.length, 1));
+        }
+      });
+      return matches;
+    };
+    const matches = scan();
+    // Same shape for both: the Host always returns one group per terminal asked.
+    const results = stTerminals
+      .filter((term) => payload?.id === undefined || term.id === payload.id)
+      .map((term) => ({ id: term.id, name: term.name, state: term.state, matches, total: matches.length, truncated: false, from: 0, toLine: stReadLines.length }));
+    return { ok: true, value: { results } };
+    },
   'usage.today': () => ({ ok: true, value: {
     timeZone: 'Asia/Shanghai',
     today: { day: '2026-11-23', isToday: true, inputTokens: 180_000, outputTokens: 42_000, cacheReadTokens: 980_000, cacheWriteTokens: 32_500, requests: 17, total: 1_234_500 },
@@ -1173,6 +1198,33 @@ const runEffects = async () => {
     check('incremental read re-reads a window before the cursor', stWindowRead !== undefined
       && calls.some((c) => c.method === 'st.read' && c.payload?.id === 'T1' && c.payload?.sinceLine !== undefined && c.payload.sinceLine < 3));
     check('AI-attributed row highlighted', stRows.filter((r) => byClass('dsh-tools-stAi')(r)).length === 1);
+    // v0.12.0 find bar: Ctrl+F (or the search button) opens it; typing searches
+    // the transcript Host-side from the first retained row; the current match is
+    // marked in its row, the counter names it, and closing restores plain rows.
+    const stFindBtn = findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '搜索')[0];
+    check('search button present', stFindBtn !== undefined);
+    check('find bar closed until asked for', findAll(stTree, byClass('dsh-tools-stFind'))[0] === undefined);
+    findAll(stTree, (n) => byClass('dsh-tools-st')(n) && typeof n.props.onKeyDown === 'function')[0].props.onKeyDown({ key: 'f', ctrlKey: true, preventDefault() {} }); stTree = stRender();
+    check('Ctrl+F opens the find bar', findAll(stTree, byClass('dsh-tools-stFind'))[0] !== undefined);
+    const stFindInput = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '在终端输出里搜索…')[0];
+    check('find input present', stFindInput !== undefined);
+    const stSearchBefore = calls.filter((c) => c.method === 'st.search').length;
+    stFindInput.props.onChange({ target: { value: 'ready' } }); stTree = stRender(); await runEffects(); stTree = stRender(); await runEffects(); stTree = stRender();
+    const stFind = calls.filter((c) => c.method === 'st.search').pop();
+    check('typing searches the transcript from the first retained row',
+      calls.filter((c) => c.method === 'st.search').length > stSearchBefore && stFind?.payload?.id === 'T1' && stFind.payload.query === 'ready'
+      && stFind.payload.sinceLine === 0 && stFind.payload.matchCase === false && stFind.payload.regex === false,
+      JSON.stringify(stFind?.payload));
+    const stCur = findAll(stTree, byClass('dsh-tools-stHitCur'))[0];
+    check('the current match is marked inside its row', stCur?.children?.[0] === 'ready'
+      && findAll(stTree, (n) => n.props['data-n'] === 2)[0] !== undefined, JSON.stringify(stCur?.children));
+    check('counter names the current match', findAll(stTree, byClass('dsh-tools-stFindCount'))[0]?.children?.[0] === '1 / 1');
+    check('prev / next buttons present',
+      findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '上一个匹配')[0] !== undefined
+      && findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '下一个匹配')[0] !== undefined);
+    findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '关闭搜索')[0].props.onClick(); stTree = stRender();
+    check('closing the find bar restores plain rows', findAll(stTree, byClass('dsh-tools-stFind'))[0] === undefined
+      && findAll(stTree, byClass('dsh-tools-stHitCur'))[0] === undefined);
     const stInput = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '输入命令，回车发送到终端…')[0];
     stInput.props.onChange({ target: { value: 'git status' } }); stTree = stRender();
     const stInput2 = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '输入命令，回车发送到终端…')[0];
@@ -1203,6 +1255,36 @@ const runEffects = async () => {
     stBack.props.onClick(); stTree = stRender();
     check('list shows the created terminal with cwd', findAll(stTree, (n) => n.children[0] === 'aicx-dev')[0] !== undefined
       && findAll(stTree, (n) => n.children[0] === stExpectedCwd)[0] !== undefined);
+    // v0.12.0 all-terminal search from the list: one group per terminal with
+    // the match marked; a result opens that terminal's console with its find
+    // bar on the same query; back keeps the query, clear restores the list.
+    const stSearchInput = findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '在所有终端里搜索…')[0];
+    check('all-terminal search field present', stSearchInput !== undefined);
+    stSearchInput.props.onChange({ target: { value: 'ready' } }); stTree = stRender(); await runEffects(); stTree = stRender(); await runEffects(); stTree = stRender();
+    const stSearchAll = calls.filter((c) => c.method === 'st.search').pop();
+    check('list search queries every terminal',
+      stSearchAll?.payload?.query === 'ready' && stSearchAll.payload.id === undefined && stSearchAll.payload.maxMatches === 50,
+      JSON.stringify(stSearchAll?.payload));
+    const stHit = findAll(stTree, byClass('dsh-tools-stHit'))[0];
+    check('results are grouped per terminal with the match marked',
+      findAll(stTree, byClass('dsh-tools-stGroupItem')).length === 1 && stHit?.children?.[0] === 'ready'
+      && findAll(stTree, (n) => n.children[0] === 'aicx-dev').length === 1,
+      JSON.stringify(stHit?.children));
+    const stResultLine = findAll(stTree, byClass('dsh-tools-stResultLine'))[0];
+    check('result line present', stResultLine !== undefined);
+    stResultLine.props.onClick(); stTree = stRender(); await runEffects(); stTree = stRender(); await runEffects(); stTree = stRender();
+    check('a result opens the console with its find bar on the same query',
+      findAll(stTree, byClass('dsh-tools-stPre'))[0] !== undefined
+      && findAll(stTree, byClass('dsh-tools-stFind'))[0] !== undefined
+      && findAll(stTree, (n) => n.type === 'input' && n.props.placeholder === '在终端输出里搜索…')[0]?.props.value === 'ready'
+      && findAll(stTree, byClass('dsh-tools-stHitCur'))[0]?.children?.[0] === 'ready'
+      && findAll(stTree, byClass('dsh-tools-stFindCount'))[0]?.children?.[0] === '1 / 1');
+    findAll(stTree, (n) => n.type === 'button' && n.props['aria-label'] === '返回')[0].props.onClick(); stTree = stRender();
+    const stSearchClear = findAll(stTree, byClass('dsh-tools-stSearchClear'))[0];
+    check('back returns to the results with the query kept', findAll(stTree, byClass('dsh-tools-stResultLine'))[0] !== undefined && stSearchClear !== undefined);
+    stSearchClear.props.onClick(); stTree = stRender();
+    check('clearing the search shows the terminal list again', findAll(stTree, byClass('dsh-tools-stResultLine'))[0] === undefined
+      && findAll(stTree, (n) => n.children[0] === 'aicx-dev').length === 1);
   }
 
   // 10) dispose unregisters the type

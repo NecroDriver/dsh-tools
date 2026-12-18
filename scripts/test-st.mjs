@@ -3,14 +3,16 @@
 // fake `subprocess` service (PassThrough-backed PTY), checking: create/list,
 // the line-model VT interpreter (\r redraws, CSI colours, OSC titles, erase
 // line), line-addressed reads, AI sends (attribution marker, Enter, settle /
-// until), signals, resize, the terminal cap, exit bookkeeping, close, and the
-// shared_terminal_* tool definitions registered on a fake tools service.
+// until), transcript search (literal, guarded regex worker, context blocks,
+// every-terminal search), signals, resize, the terminal cap, exit bookkeeping,
+// close, and the shared_terminal_* tool definitions on a fake tools service.
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 process.env.DSH_TOOLS_HOME = mkdtempSync(join(tmpdir(), 'dsh-tools-st-home-'));
+process.env.DSH_TOOLS_ST_REGEX_TIMEOUT_MS = '250';
 globalThis.__dshToolsSharedTerminals__ = undefined;
 const { apply } = await import('../index.js');
 
@@ -69,7 +71,7 @@ const skillDefs = [];
 skillsFiber.cb({ skills: { register(definition) { skillDefs.push(definition); return () => {}; } } });
 await new Promise((resolve) => { setTimeout(resolve, 60); });
 check('skill fiber registered the shared-terminal skill', skillDefs.length === 1 && skillDefs[0].name === 'shared-terminal' && skillDefs[0].source === 'runtime');
-check('skill has description/whenToUse/workflow content', typeof skillDefs[0]?.description === 'string' && skillDefs[0].description.length > 20 && typeof skillDefs[0]?.whenToUse === 'string' && /shared_terminal_send/.test(skillDefs[0]?.content ?? '') && /shared_terminal_list/.test(skillDefs[0]?.content ?? ''), JSON.stringify(Object.keys(skillDefs[0] ?? {})));
+check('skill has description/whenToUse/workflow content', typeof skillDefs[0]?.description === 'string' && skillDefs[0].description.length > 20 && typeof skillDefs[0]?.whenToUse === 'string' && /shared_terminal_send/.test(skillDefs[0]?.content ?? '') && /shared_terminal_list/.test(skillDefs[0]?.content ?? '') && /shared_terminal_search/.test(skillDefs[0]?.content ?? ''), JSON.stringify(Object.keys(skillDefs[0] ?? {})));
 check('skill resourceBase points at the SKILL.md directory', skillDefs[0]?.resourceBase?.kind === 'directory' && existsSync(join(skillDefs[0].resourceBase.path, 'SKILL.md')), skillDefs[0]?.resourceBase?.path);
 check('tool output schemas declare additionalProperties on every object node', registered.every((definition) => JSON.stringify(definition.output.schema).includes('"additionalProperties"')), registered.map((definition) => definition.name).join(','));
 
@@ -89,7 +91,7 @@ const post = async (method, payload) => {
 const tick = (ms = 20) => new Promise((resolve) => { setTimeout(resolve, ms); });
 {
   const r = await post('dev.tools', {});
-  check('dev.tools reports ready tools + ready skill', r.ok && r.value.state === 'ready' && r.value.names.length === 7 && r.value.skill?.state === 'ready', JSON.stringify(r.value).slice(0, 200));
+  check('dev.tools reports ready tools + ready skill', r.ok && r.value.state === 'ready' && r.value.names.length === 8 && r.value.skill?.state === 'ready', JSON.stringify(r.value).slice(0, 200));
 }
 
 // --- create / list ---
@@ -129,6 +131,50 @@ check('lines=N returns the newest N lines', r.value.lines.length === 2 && r.valu
 const since = r.value.from;
 r = await post('st.read', { id: 'T1', sinceLine: since });
 check('sinceLine returns only newer lines', r.value.from === since && r.value.lines.length === 2);
+
+// --- search (T1 lines: 0 'PS D:\proj> git pull', 1 'repainted line', 2 'tab     here', 3 'wide 中文 width') ---
+const cols = (value) => JSON.stringify(value.results[0].matches.map((match) => [match.line, match.col, match.length]));
+r = await post('st.search', { id: 'T1', query: 'WIDE' });
+check('literal search is case-insensitive and reports line/col/length/text', r.ok && r.value.total === 1 && r.value.results.length === 1 && r.value.results[0].id === 'T1' && cols(r.value) === '[[3,0,4]]' && r.value.results[0].matches[0].text === 'wide 中文 width' && r.value.results[0].truncated === false, JSON.stringify(r.value));
+r = await post('st.search', { id: 'T1', query: 'E', matchCase: true });
+check('matchCase finds nothing for the wrong case', r.ok && r.value.total === 0 && r.value.results[0].matches.length === 0 && r.value.results[0].blocks.length === 0);
+r = await post('st.search', { id: 'T1', query: 'E' });
+check('every occurrence per line is found, in transcript order', r.ok && r.value.total === 6 && cols(r.value) === '[[1,1,1],[1,7,1],[1,13,1],[2,9,1],[2,11,1],[3,3,1]]', cols(r.value));
+r = await post('st.search', { id: 'T1', query: 'E', maxMatches: 2 });
+check('maxMatches keeps the newest matches and flags truncation', r.ok && r.value.total === 2 && r.value.results[0].truncated === true && cols(r.value) === '[[2,11,1],[3,3,1]]', JSON.stringify(r.value));
+r = await post('st.search', { id: 'T1', query: 'here', context: 1 });
+check('context returns a block of lines around the match', r.ok && r.value.results[0].blocks.length === 1 && r.value.results[0].blocks[0].fromLine === 1 && r.value.results[0].blocks[0].toLine === 4 && r.value.results[0].blocks[0].lines.length === 3, JSON.stringify(r.value.results[0].blocks));
+r = await post('st.search', { id: 'T1', query: 'pull', context: 20 });
+check('context never reaches before fromLine / past the transcript end', r.ok && r.value.results[0].blocks[0].fromLine === 0 && r.value.results[0].blocks[0].toLine === r.value.results[0].toLine, JSON.stringify(r.value.results[0].blocks));
+r = await post('st.search', { id: 'T1', query: 'repaint', sinceLine: 3 });
+check('sinceLine excludes older lines', r.ok && r.value.total === 0 && r.value.results[0].fromLine === 3);
+r = await post('st.search', { id: 'T1', query: 'h(e)r', regex: true });
+check('regex search returns match positions', r.ok && r.value.total === 1 && cols(r.value) === '[[2,8,3]]');
+r = await post('st.search', { id: 'T1', query: '^', regex: true });
+check('zero-length regex matches are skipped without hanging', r.ok && r.value.total === 0);
+r = await post('st.search', { id: 'T1', query: '.*', regex: true, maxMatches: 3 });
+check('a greedy dot-star yields no zero-length spam (one whole-line match per line, newest kept)', r.ok && r.value.total === 3 && cols(r.value) === '[[1,0,14],[2,0,12],[3,0,13]]', cols(r.value));
+r = await post('st.search', { id: 'T1', query: '(', regex: true });
+check('invalid regex → st-bad-query', r.ok === false && r.error.code === 'st-bad-query', JSON.stringify(r));
+r = await post('st.search', { id: 'T1', query: '' });
+check('empty query rejected', r.ok === false && r.error.code === 'st-bad-query');
+r = await post('st.search', { id: 'T1', query: 'x'.repeat(201) });
+check('over-long query rejected', r.ok === false && r.error.code === 'st-bad-query');
+r = await post('st.search', { id: 'nope', query: 'x' });
+check('search on an unknown id lists the known ids', r.ok === false && r.error.code === 'st-not-found' && r.error.details.known.includes('T1'));
+pty.emit('a'.repeat(48) + '! no match here\r\n');
+await tick();
+{
+  const t0 = Date.now();
+  const slow = post('st.search', { id: 'T1', query: '(a+)+$', regex: true });
+  await tick(20);
+  const quick = await post('st.search', { id: 'T1', query: 'no match' });
+  const slowResult = await slow;
+  const elapsed = Date.now() - t0;
+  check('a catastrophic regex is abandoned in the worker while the Host keeps answering', quick.ok && quick.value.total === 1 && slowResult.ok === false && slowResult.error.code === 'st-search-failed' && elapsed < 2000, JSON.stringify({ elapsed, slow: slowResult.error }));
+}
+r = await post('st.search', { query: 'here' });
+check('omitting id searches every terminal', r.ok && r.value.results.length === 1 && r.value.results[0].id === 'T1' && r.value.results[0].name === 'aicx-dev' && r.value.results[0].state === 'running', JSON.stringify(r.value).slice(0, 300));
 
 // --- PSReadLine (Windows PowerShell) redraws the input line with CUP on every keystroke: replay of a raw capture ---
 await post('st.create', { name: 'replay' });
@@ -226,8 +272,8 @@ check('rename needs a terminal', r.ok === false);
 
 // --- tool definitions on the fake tools service ---
 const names = registered.map((definition) => definition.name).sort();
-check('seven shared_terminal_* tools registered', names.join(',') === 'shared_terminal_close,shared_terminal_list,shared_terminal_open,shared_terminal_read,shared_terminal_send,shared_terminal_signal,shared_terminal_wait', names.join(','));
-check('system prompt guidance registered', sections.some((section) => section.name === 'tool:shared-terminal' && section.text.includes('shared_terminal_send')));
+check('eight shared_terminal_* tools registered', names.join(',') === 'shared_terminal_close,shared_terminal_list,shared_terminal_open,shared_terminal_read,shared_terminal_search,shared_terminal_send,shared_terminal_signal,shared_terminal_wait', names.join(','));
+check('system prompt guidance registered', sections.some((section) => section.name === 'tool:shared-terminal' && section.text.includes('shared_terminal_send') && section.text.includes('shared_terminal_search')));
 check('plain-Node fallback defineTool logged a warning', warns.some((line) => line.includes('plain tool definitions')));
 const open = registered.find((definition) => definition.name === 'shared_terminal_open');
 const opened = await open.execute({ name: 'tool-made' }, { agent: { id: 'session-abcdef12-remainder' } });
@@ -238,6 +284,14 @@ check('shared_terminal_send marks the session (8 chars)', sent.text.includes('[A
 let threw = null;
 try { await registered.find((definition) => definition.name === 'shared_terminal_read').execute({ id: 'nope' }); } catch (error) { threw = error; }
 check('tool errors carry the rpc code', threw !== null && threw.code === 'st-not-found');
+const search = registered.find((definition) => definition.name === 'shared_terminal_search');
+const found = await search.execute({ id: 'T13', query: 'dir', context: 1 });
+check('shared_terminal_search returns results with matches and context blocks', search.isConcurrencySafe() === true && found.query === 'dir' && found.results.length === 1 && found.results[0].id === 'T13' && found.results[0].matches.length === 1 && found.results[0].matches[0].text.includes('dir') && found.results[0].blocks[0].lines.some((line) => line.includes('dir')), JSON.stringify(found).slice(0, 400));
+const foundAll = await search.execute({ query: 'dir' });
+check('shared_terminal_search without id searches every terminal', foundAll.results.length === 1 && foundAll.total === 1);
+threw = null;
+try { await search.execute({ id: 'T13', query: '[', regex: true }); } catch (error) { threw = error; }
+check('search tool errors carry the rpc code', threw !== null && threw.code === 'st-bad-query');
 const rendered = registered.find((definition) => definition.name === 'shared_terminal_list').output.render({}, { terminals: [] });
 check('tool render is a text part', Array.isArray(rendered) && rendered[0].type === 'text');
 

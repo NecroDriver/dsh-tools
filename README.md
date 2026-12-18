@@ -26,7 +26,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 With HMR enabled the new version goes live without restarting the app: a saved
 `client.js` is remounted in every open window within ~0.5 s (or use 更多 →
 重载插件 to force it). Every release is tagged
-(`v0.11.0`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.12.0`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -257,7 +257,11 @@ started it (only with the Host).
   returns the new output once the terminal is quiet / `until` matched — like a
   blocking shell command) · `shared_terminal_read { id, lines?, sinceLine? }` ·
   `shared_terminal_wait { id, until, waitMs?, sinceLine? }` ·
-  `shared_terminal_signal { id, signal? }` · `shared_terminal_close { id }`.
+  `shared_terminal_signal { id, signal? }` · `shared_terminal_close { id }` ·
+  `shared_terminal_search { id?, query, regex?, matchCase?, sinceLine?, context?,
+  maxMatches? }` (v0.12.0: literal text or a regular expression over one terminal
+  or **every** terminal — omit `id` — returning line/col/length plus the matching
+  text and an optional `context` block of lines around each hit).
   Example: "在 T1 里跑 pnpm dev，等到出现 Local: 再告诉我地址" works from any
   Session. Every AI-typed line is preceded in the transcript by an attribution
   marker `[AI <session8>] <input>`, so the person always sees who drove the terminal.
@@ -273,6 +277,15 @@ started it (only with the Host).
   degrading to plain Node.
 - Settings → Tools → **右侧栏「共享终端」页签** hides the tab only; the tools stay
   available to the AI.
+- **Search (v0.12.0)**: inside a terminal **Ctrl+F** (or the search button) opens a
+  find bar — plain text or `.*` regex, `Aa` for case, ↑/↓ or Enter/F3 step through
+  matches, the current one highlighted in the transcript and kept in view; the
+  search runs Host-side over the whole retained transcript (the note says so when
+  only the newest 2000 rows were searched). The terminal list has its own search
+  field: it searches every terminal at once, groups the hits per terminal with the
+  matched line shown, and a click opens that terminal on the same query with the
+  hit selected. Long regexes run in a worker with a watchdog (1.5 s), so a
+  catastrophic pattern fails as `st-search-failed` instead of freezing the Host.
 - **Built-in skill `shared-terminal`** (`skills/shared-terminal/SKILL.md`, registered as
   a runtime skill on the harness `skills` service): the tools alone did not stop
   sessions from starting private dev servers, so the skill spells out the workflow —

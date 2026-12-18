@@ -24,6 +24,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { Worker } from 'node:worker_threads';
 
 const execFileAsync = promisify(execFile);
 
@@ -37,7 +38,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.11.1';
+const MODULE_VERSION = 'v0.12.0';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -364,6 +365,7 @@ const METHODS = {
   'st.create': handleStCreate,
   'st.rename': handleStRename,
   'st.read': async (payload) => handleStRead(payload),
+  'st.search': async (payload) => handleStSearch(payload),
   'st.send': handleStSend,
   'st.wait': handleStWait,
   'st.signal': handleStSignal,
@@ -1809,6 +1811,14 @@ const ST_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGKILL', 'SIGTSTP', 'SIGHUP'];
 const ST_IDLE_MS = 400;                   // send: quiet period that ends a capture
 const ST_MAX_WAIT_MS = 60000;
 const ST_NAME_MAX = 40;
+const ST_SEARCH_MATCHES = 2000;            // matches kept per terminal (newest kept)
+const ST_SEARCH_MAX_MATCHES = 5000;        // … and the hard cap a caller may ask for
+const ST_SEARCH_CONTEXT_MAX = 20;          // context lines around a match (tool only)
+const ST_SEARCH_BLOCK_LINES = 2000;        // total context lines returned (tool only)
+const ST_SEARCH_QUERY_MAX = 200;
+const ST_SEARCH_TEXT_MAX = 240;            // characters of a matching line kept per match
+// … and is abandoned after this many ms (overridable for tests only).
+const ST_REGEX_TIMEOUT_MS = Number(process.env.DSH_TOOLS_ST_REGEX_TIMEOUT_MS) || 1500;
 
 let subprocessService = null;
 
@@ -2305,6 +2315,233 @@ function stMatch(term, sinceLine, until) {
   return text.toLowerCase().includes(String(until).toLowerCase());
 }
 
+function stEscapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Scan `lines` newest → oldest with a global regex until `limit` matches are
+ * reached (whole lines at a time, so a line keeps all of its matches), then
+ * return the newest `limit` in transcript order. Zero-length matches are
+ * skipped (nothing to highlight) but never trap the scan.
+ */
+function stScanLines(lines, fromLine, re, limit) {
+  const groups = [];   // matches of one line per entry, oldest line first
+  let total = 0;
+  let stopped = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const hits = [];
+    re.lastIndex = 0;
+    for (;;) {
+      const m = re.exec(line);
+      if (m === null) break;
+      const length = m[0].length;
+      if (length > 0) hits.push({ line: fromLine + i, col: m.index, length });
+      re.lastIndex = m.index + (length > 0 ? length : 1);
+      if (re.lastIndex > line.length) break;
+    }
+    total += hits.length;
+    if (hits.length > 0) groups.unshift(hits);
+    if (total >= limit) {
+      stopped = i > 0;
+      break;
+    }
+  }
+  const all = groups.flat();
+  return { matches: all.length > limit ? all.slice(-limit) : all, truncated: stopped || all.length > limit };
+}
+
+// Same scan as stScanLines, executed off the main thread for caller-supplied
+// regular expressions: a pattern with catastrophic backtracking must never
+// stall the Host: a watchdog on the main thread terminates the worker.
+const ST_REGEX_WORKER_SOURCE = `
+'use strict';
+const { parentPort, workerData } = require('node:worker_threads');
+try {
+  const { lines, fromLine, source, flags, limit } = workerData;
+  const re = new RegExp(source, flags.includes('g') ? flags : flags + 'g');
+  const groups = [];
+  let total = 0;
+  let stopped = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const hits = [];
+    re.lastIndex = 0;
+    for (;;) {
+      const m = re.exec(line);
+      if (m === null) break;
+      const length = m[0].length;
+      if (length > 0) hits.push({ line: fromLine + i, col: m.index, length });
+      re.lastIndex = m.index + (length > 0 ? length : 1);
+      if (re.lastIndex > line.length) break;
+    }
+    total += hits.length;
+    if (hits.length > 0) groups.unshift(hits);
+    if (total >= limit) {
+      stopped = i > 0;
+      break;
+    }
+  }
+  const all = groups.flat();
+  parentPort.postMessage({ ok: true, matches: all.length > limit ? all.slice(-limit) : all, truncated: stopped || all.length > limit });
+} catch (error) {
+  parentPort.postMessage({ ok: false, error: String(error && error.message ? error.message : error) });
+}
+`;
+
+function stRegexScan(lines, fromLine, source, flags, limit) {
+  return new Promise((resolve) => {
+    let worker;
+    try {
+      worker = new Worker(ST_REGEX_WORKER_SOURCE, {
+        eval: true,
+        workerData: { lines, fromLine, source, flags, limit },
+        timeout: ST_REGEX_TIMEOUT_MS,
+      });
+    } catch (error) {
+      resolve({ ok: false, error: String(error?.message ?? error) });
+      return;
+    }
+    let settled = false;
+    let watchdog = null;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(watchdog);
+      try { void worker.terminate(); } catch { /* already gone */ }
+      resolve(value);
+    };
+    // The Worker `timeout` option only fires once the worker goes idle, so a
+    // pattern stuck in catastrophic backtracking needs this watchdog:
+    // terminate() interrupts even a busy worker.
+    watchdog = setTimeout(() => done({ ok: false, error: 'regex worker timed out' }), ST_REGEX_TIMEOUT_MS);
+    if (typeof watchdog.unref === 'function') watchdog.unref();
+    worker.once('message', (message) => {
+      if (isRecord(message) && message.ok === true && Array.isArray(message.matches)) {
+        done({ ok: true, matches: message.matches, truncated: message.truncated === true });
+      } else {
+        done({ ok: false, error: String(message?.error ?? 'regex worker returned nothing') });
+      }
+    });
+    worker.once('error', (error) => done({ ok: false, error: String(error?.message ?? error) }));
+    worker.once('exit', () => done({ ok: false, error: 'regex worker timed out or exited early' }));
+  });
+}
+
+// The matching line, trimmed to a window around the match when it is long.
+// Returns the text plus the match's column inside that text.
+function stMatchText(line, col, length) {
+  if (line.length <= ST_SEARCH_TEXT_MAX) return { text: line, textCol: col };
+  const start = Math.max(0, Math.min(col - 80, line.length - ST_SEARCH_TEXT_MAX));
+  const end = Math.min(line.length, start + ST_SEARCH_TEXT_MAX);
+  return { text: `…${line.slice(start, end)}${end < line.length ? '…' : ''}`, textCol: col - start + (start > 0 ? 1 : 0) };
+}
+
+/**
+ * Search one retained transcript from `sinceLine` on. Literal queries scan
+ * synchronously (an escaped literal is linear); regexes go through the worker.
+ */
+async function stSearchTerminal(term, { sinceLine, source, flags, regex, limit, context }) {
+  const offset = Math.max(0, Math.min(sinceLine - term.startLine, term.lines.length));
+  const lines = offset >= term.lines.length ? [] : term.lines.slice(offset);
+  const fromLine = term.startLine + offset;
+  let matches = [];
+  let truncated = false;
+  if (lines.length > 0) {
+    if (regex) {
+      const scanned = await stRegexScan(lines, fromLine, source, flags, limit);
+      if (scanned.ok !== true) throw new Error(scanned.error);
+      matches = scanned.matches;
+      truncated = scanned.truncated;
+    } else {
+      const scanned = stScanLines(lines, fromLine, new RegExp(source, flags.includes('g') ? flags : flags + 'g'), limit);
+      matches = scanned.matches;
+      truncated = scanned.truncated;
+    }
+  }
+  const endLine = term.startLine + term.lines.length;
+  const blocks = [];
+  if (context > 0 && matches.length > 0) {
+    let block = null;
+    let blockLines = 0;
+    for (const match of matches) {
+      const from = Math.max(fromLine, match.line - context);
+      const to = Math.min(endLine, match.line + context + 1);
+      if (block !== null && from <= block.to) {
+        block.to = Math.max(block.to, to);
+        continue;
+      }
+      if (blockLines + (to - from) > ST_SEARCH_BLOCK_LINES) {
+        truncated = true;
+        break;
+      }
+      block = { from, to };
+      blocks.push(block);
+      blockLines += to - from;
+    }
+  }
+  return {
+    id: term.id,
+    name: term.name,
+    state: term.state,
+    fromLine,
+    toLine: endLine,
+    total: matches.length,
+    truncated,
+    matches: matches.map((match) => ({ ...match, ...stMatchText(lines[match.line - fromLine] ?? '', match.col, match.length) })),
+    blocks: blocks.map((block) => ({ fromLine: block.from, toLine: block.to, lines: lines.slice(block.from - fromLine, block.to - fromLine) })),
+  };
+}
+
+/**
+ * st.search — find text in the retained transcript of one terminal (`id`) or
+ * of every terminal. The panel's find bar and the all-terminals search call
+ * this, as does the shared_terminal_search tool (which may also ask for
+ * context lines).
+ */
+async function handleStSearch(payload) {
+  const p = isRecord(payload) ? payload : {};
+  const query = typeof p.query === 'string' ? p.query : '';
+  if (query === '' || query.length > ST_SEARCH_QUERY_MAX) {
+    return failure('st-bad-query', `query must be 1-${ST_SEARCH_QUERY_MAX} characters.`);
+  }
+  const regex = p.regex === true;
+  const matchCase = p.matchCase === true;
+  const context = clampInt(p.context, 0, ST_SEARCH_CONTEXT_MAX, 0);
+  const limit = clampInt(p.maxMatches, 1, ST_SEARCH_MAX_MATCHES, ST_SEARCH_MATCHES);
+  const flags = matchCase ? '' : 'i';
+  let source = query;
+  if (regex) {
+    try {
+      new RegExp(query, flags);
+    } catch (error) {
+      return failure('st-bad-query', `Invalid regular expression: ${error?.message ?? error}`);
+    }
+  } else {
+    source = stEscapeRegExp(query);
+  }
+  const targets = [];
+  if (typeof p.id === 'string' && p.id.trim() !== '') {
+    const term = stRequire(p);
+    if (term === null) return ST_NOT_FOUND();
+    targets.push(term);
+  } else {
+    for (const term of stRegistry().terminals.values()) targets.push(term);
+  }
+  const sinceLine = Number.isFinite(p.sinceLine) ? Math.trunc(p.sinceLine) : 0;
+  try {
+    const results = [];
+    for (const term of targets) {
+      results.push(await stSearchTerminal(term, { sinceLine, source, flags, regex, limit, context }));
+    }
+    const total = results.reduce((sum, result) => sum + result.total, 0);
+    return { ok: true, value: { query, regex, matchCase, total, results } };
+  } catch (error) {
+    return failure('st-search-failed', `Search failed: ${error?.message ?? error}`);
+  }
+}
+
 function stSleep(ms) {
   return new Promise((resolve) => { setTimeout(resolve, ms); });
 }
@@ -2471,6 +2708,7 @@ const SHARED_TERMINAL_GUIDANCE = [
   'Shared terminals (shared_terminal_* tools) are Host-owned interactive shells that no Session owns: every Session and the person (共享终端 tab / popup window) sees the same live terminal, and processes keep running when the Session that started them ends.',
   'Start long-running services (dev servers, watchers, java -jar, tunnels) in a shared terminal instead of run_in_background, then tell the user the terminal id/name so anyone can watch it. Anything that needs a tty (prompts, passwords, interactive menus) also belongs here.',
   'shared_terminal_send returns the output produced after your input (it waits for the shell to go quiet; waitMs/until tune that). For later output call shared_terminal_read with sinceLine = the toLine you received, or shared_terminal_wait until a pattern appears. Inputs you send are logged with your Session id in the transcript the user sees; never send secrets.',
+  'To locate something in a long transcript, call shared_terminal_search (text or regular expression, every terminal when id is omitted) instead of paging through shared_terminal_read; it returns the matching lines with their line numbers, optionally with context lines.',
 ].join('\n');
 
 function stToolText(value) {
@@ -2502,13 +2740,46 @@ const ST_OUTPUT_SCHEMA = {
     id: { type: 'string', required: true }, name: { type: 'string', required: true }, state: { type: 'string', required: true },
     exitCode: { type: 'json' }, fromLine: { type: 'integer', required: true }, toLine: { type: 'integer', required: true },
     truncated: { type: 'boolean' }, matched: { type: 'boolean' }, timedOut: { type: 'boolean' }, promptSeen: { type: 'boolean' },
-    text: { type: 'string', required: true },
+    text: { type: 'string', required: true }, textCol: { type: 'integer', required: true },
   },
 };
 
 const ST_ID_SCHEMA = {
   type: 'object', additionalProperties: true,
   properties: { id: { type: 'string', required: true }, signal: { type: 'string' }, sinceLine: { type: 'integer' }, rev: { type: 'integer' } },
+};
+
+const ST_SEARCH_MATCH_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  properties: {
+    line: { type: 'integer', required: true }, col: { type: 'integer', required: true }, length: { type: 'integer', required: true },
+    text: { type: 'string', required: true },
+  },
+};
+const ST_SEARCH_BLOCK_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  properties: {
+    fromLine: { type: 'integer', required: true }, toLine: { type: 'integer', required: true },
+    lines: { type: 'array', required: true, items: { type: 'string' } },
+  },
+};
+const ST_SEARCH_RESULT_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  properties: {
+    id: { type: 'string', required: true }, name: { type: 'string', required: true }, state: { type: 'string', required: true },
+    fromLine: { type: 'integer', required: true }, toLine: { type: 'integer', required: true },
+    total: { type: 'integer', required: true }, truncated: { type: 'boolean', required: true },
+    matches: { type: 'array', required: true, items: ST_SEARCH_MATCH_SCHEMA },
+    blocks: { type: 'array', required: true, items: ST_SEARCH_BLOCK_SCHEMA },
+  },
+};
+const ST_SEARCH_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  properties: {
+    query: { type: 'string', required: true }, regex: { type: 'boolean', required: true }, matchCase: { type: 'boolean', required: true },
+    total: { type: 'integer', required: true },
+    results: { type: 'array', required: true, items: ST_SEARCH_RESULT_SCHEMA },
+  },
 };
 
 /**
@@ -2654,6 +2925,27 @@ async function registerSharedTerminalTools(serviceCtx, log) {
     presentCall: (args) => ({ card: 'generic', title: `Send to shared terminal ${typeof args?.id === 'string' ? args.id : ''}: ${typeof args?.input === 'string' ? args.input.slice(0, 80) : ''}`, kind: 'write' }),
     async execute(args, exec) {
       const result = await handleStSend({ id: args.id, input: args.input, waitMs: args.waitMs, until: args.until, source: 'ai', label: sessionLabel(exec) });
+      if (result.ok !== true) throw stToolError(result);
+      return result.value;
+    },
+  });
+
+  register({
+    name: 'shared_terminal_search',
+    description: 'Search the retained transcript of a shared terminal (up to 20000 lines) for text or a regular expression and get the matching lines with their line numbers, instead of paging through shared_terminal_read. Searches every terminal when id is omitted.',
+    parameters: {
+      id: str('Shared terminal id, e.g. "T1". Omit to search every terminal (see shared_terminal_list).'),
+      query: reqStr('Text to find (case-insensitive by default) — a JavaScript regular expression when regex is true.'),
+      regex: { type: 'boolean', description: 'Treat query as a regular expression (default false).' },
+      matchCase: { type: 'boolean', description: 'Match case exactly (default false).' },
+      context: int(`Lines of context to include around each match, 0-${ST_SEARCH_CONTEXT_MAX} (default 0). Fills the blocks field.`),
+      maxMatches: int(`Matches to return per terminal; the newest are kept, 1-${ST_SEARCH_MAX_MATCHES} (default ${ST_SEARCH_MATCHES}).`),
+    },
+    output: { schema: ST_SEARCH_SCHEMA, render },
+    isConcurrencySafe: () => true,
+    presentCall: (args) => ({ card: 'generic', title: `Search shared terminal ${typeof args?.id === 'string' ? args.id : 'all'}: ${typeof args?.query === 'string' ? args.query.slice(0, 60) : ''}`, kind: 'read' }),
+    async execute(args) {
+      const result = await handleStSearch(args);
       if (result.ok !== true) throw stToolError(result);
       return result.value;
     },

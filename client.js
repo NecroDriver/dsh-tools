@@ -181,6 +181,19 @@ window.__ModuleLoader__.load({
         stBackApp: '返回应用',
         stCols: '宽度',
         stRows: '高度',
+        stFind: '搜索',
+        stFindPlaceholder: '在终端输出里搜索…',
+        stFindClose: '关闭搜索',
+        stFindPrev: '上一个匹配',
+        stFindNext: '下一个匹配',
+        stFindNone: '无结果',
+        stFindPartial: '只搜索了最近 2000 行',
+        stMatchCase: '区分大小写',
+        stRegex: '正则表达式',
+        stSearchAll: '在所有终端里搜索…',
+        stSearchNone: '所有终端里都没有找到',
+        stHitCount: '处匹配',
+        stClear: '清除',
         phrasesTitle: '常用语',
         phrasesIntro: '悬浮在输入框上方的快捷短语，点击即插入到光标处（最多 5 条）。',
         phrasesChipTitle: '点击插入到输入框光标处',
@@ -377,6 +390,19 @@ window.__ModuleLoader__.load({
         stBackApp: 'Back to app',
         stCols: 'cols',
         stRows: 'rows',
+        stFind: 'Find',
+        stFindPlaceholder: 'Search this terminal…',
+        stFindClose: 'Close search',
+        stFindPrev: 'Previous match',
+        stFindNext: 'Next match',
+        stFindNone: 'No results',
+        stFindPartial: 'Only the latest 2000 lines were searched',
+        stMatchCase: 'Match case',
+        stRegex: 'Regular expression',
+        stSearchAll: 'Search all terminals…',
+        stSearchNone: 'No matches in any terminal',
+        stHitCount: 'matches',
+        stClear: 'Clear',
         phrasesTitle: 'Quick phrases',
         phrasesIntro: 'Phrases floating above the composer; click one to insert it at the caret (max 5).',
         phrasesChipTitle: 'Insert into the composer at the caret',
@@ -2772,6 +2798,34 @@ window.__ModuleLoader__.load({
             '.dsh-tools-stActions{display:flex;align-items:center;gap:8px;padding:8px 10px 10px;}',
             '.dsh-tools-stNote{flex:1;min-width:0;font-size:11px;color:var(--st-label3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
             '.dsh-tools-stErr{color:var(--st-err);}',
+            // Find bar (console) and all-terminals search (list): iOS search field + capsule toggles
+            '.dsh-tools-stFind{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 10px 6px;}',
+            '.dsh-tools-stFindField{flex:1;min-width:120px;display:flex;align-items:center;gap:6px;height:32px;padding:0 8px;border-radius:10px;background:var(--st-surface2);color:var(--st-label3);transition:box-shadow .15s ease-out;}',
+            '.dsh-tools-stFindField:focus-within{background:var(--st-surface);box-shadow:0 0 0 3px rgba(0,122,255,.18);}',
+            '.dsh-tools-stFindInput{flex:1;min-width:0;border:0;background:transparent;color:var(--st-label);font:inherit;font-size:13px;}',
+            '.dsh-tools-stFindInput:focus{outline:none;}',
+            '.dsh-tools-stFindInput::placeholder{color:var(--st-label3);}',
+            '.dsh-tools-stFindClear{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:var(--st-label3);color:#fff;cursor:pointer;}',
+            '.dsh-tools-stFindOpt{display:inline-flex;align-items:center;height:24px;padding:0 8px;border:0;border-radius:7px;background:var(--st-fill);color:var(--st-label2);font-family:var(--st-mono);font-size:11px;font-weight:600;cursor:pointer;transition:background .15s ease-out;}',
+            '.dsh-tools-stFindOpt[aria-pressed="true"]{background:var(--st-accent);color:#fff;}',
+            '.dsh-tools-stFindCount{min-width:44px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:var(--st-label2);white-space:nowrap;}',
+            '.dsh-tools-stFind .dsh-tools-stIconBtn{width:24px;height:24px;}',
+            '.dsh-tools-stHit{background:rgba(255,214,10,.55);color:inherit;border-radius:2px;box-decoration-break:clone;}',
+            '.dsh-tools-stHitCur{background:var(--st-accent);color:#fff;}',
+            '.dsh-tools-stDark .dsh-tools-stHit{background:rgba(255,214,10,.32);}',
+            '.dsh-tools-stSearch{display:flex;align-items:center;gap:6px;margin:4px 12px 8px;height:34px;padding:0 10px;border-radius:10px;background:var(--st-surface2);color:var(--st-label3);transition:box-shadow .15s ease-out;}',
+            '.dsh-tools-stSearch:focus-within{background:var(--st-surface);box-shadow:0 0 0 3px rgba(0,122,255,.18);}',
+            '.dsh-tools-stSearchInput{flex:1;min-width:0;border:0;background:transparent;color:var(--st-label);font:inherit;font-size:13px;}',
+            '.dsh-tools-stSearchInput:focus{outline:none;}',
+            '.dsh-tools-stSearchInput::placeholder{color:var(--st-label3);}',
+            '.dsh-tools-stSearchClear{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:var(--st-label3);color:#fff;cursor:pointer;}',
+            '.dsh-tools-stResultLine{display:block;width:100%;padding:4px 14px 4px 34px;border:0;background:transparent;color:var(--st-label2);font-family:var(--st-mono);font-size:11px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;cursor:pointer;}',
+            '.dsh-tools-stResultLine:hover{background:var(--st-fill);}',
+            '.dsh-tools-stResultLine .dsh-tools-stHit{color:var(--st-label);}',
+            '.dsh-tools-stResultLast{padding:6px 14px 8px 34px;font-size:11px;color:var(--st-label3);}',
+            '.dsh-tools-stGroupItem + .dsh-tools-stGroupItem{border-top:1px solid var(--st-sep);}',
+            '.dsh-tools-stGroupItem .dsh-tools-stItem + .dsh-tools-stResultLine{margin-top:2px;}',
+            '.dsh-tools-stGroupItem .dsh-tools-stResultLine:last-child{padding-bottom:8px;}',
             // Pop-out window: full viewport, 40px targets
             '.dsh-tools-stKiosk{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base,#f2f2f7);}',
             '.dsh-tools-stKiosk .dsh-tools-st{flex:1;min-height:0;}',
@@ -2836,6 +2890,8 @@ window.__ModuleLoader__.load({
           clear: ['M20 20H8.7a1.5 1.5 0 0 1-1.1-.4L3.4 15.4a1.5 1.5 0 0 1 0-2.1l9.9-9.9a1.5 1.5 0 0 1 2.1 0l6.2 6.2a1.5 1.5 0 0 1 0 2.1L14.5 19', 'M8.5 8.5l7 7'],
           terminal: ['M4 17l6-5-6-5', 'M12 19h8'],
           down: ['M12 5v14', 'M19 12l-7 7-7-7'],
+          up: ['M12 19V5', 'M5 12l7-7 7 7'],
+          search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.3-4.3'],
         };
         const stIconHtml = (name, size = 16) => {
           const paths = (ST_ICON_PATHS[name] ?? []).map((d) => `<path d="${d}"/>`).join('');
@@ -2908,6 +2964,16 @@ window.__ModuleLoader__.load({
             return next.length > ST_VIEW_LINES ? next.slice(next.length - ST_VIEW_LINES) : next;
           };
           const stIsAiRow = (text) => /^\[AI [0-9a-f]{1,16}\] /.test(text);
+          // One matching line for the all-terminals results: text, <mark>, text.
+          const stMarkMatch = (text, col, length) => {
+            const start = Math.max(0, Math.min(col, text.length));
+            const end = Math.max(start, Math.min(start + length, text.length));
+            return [
+              text.slice(0, start),
+              React.createElement('mark', { key: 'm', className: 'dsh-tools-stHit' }, text.slice(start, end)),
+              text.slice(end),
+            ];
+          };
           const stExitLabel = (terminal) => terminal && terminal.exitCode !== null && terminal.exitCode !== undefined
             ? ' ' + terminal.exitCode : '';
           // Status is a colored dot AND a word — never color alone.
@@ -2918,7 +2984,7 @@ window.__ModuleLoader__.load({
               running ? t('stRunning') : t('stExited') + stExitLabel(terminal));
           };
 
-          const StConsole = ({ id, onBack, onClosed }) => {
+          const StConsole = ({ id, onBack, onClosed, initialFind = null }) => {
             const [terminal, setTerminal] = React.useState(null);
             const [rows, setRows] = React.useState([]);
             const [input, setInput] = React.useState('');
@@ -2927,11 +2993,23 @@ window.__ModuleLoader__.load({
             const [notice, setNotice] = React.useState('');
             const [follow, setFollow] = React.useState(true);
             const [menuOpen, setMenuOpen] = React.useState(false);
+            // Find bar: searches the Host transcript from the first loaded row
+            // on (so every hit has a row to highlight), debounced.
+            const [findOpen, setFindOpen] = React.useState(!!initialFind);
+            const [findText, setFindText] = React.useState(initialFind?.query ?? '');
+            const [findCase, setFindCase] = React.useState(false);
+            const [findRegex, setFindRegex] = React.useState(false);
+            const [hits, setHits] = React.useState(null); // { matches, total, partial } | null
+            const [hitSel, setHitSel] = React.useState(0);
+            const [findErr, setFindErr] = React.useState('');
             const menuRef = React.useRef(null);
             const sinceRef = React.useRef(null);
             const clearedRef = React.useRef(null);
             const preRef = React.useRef(null);
             const noticeRef = React.useRef(null);
+            const findInputRef = React.useRef(null);
+            const findSeq = React.useRef(0);
+            const jumpRef = React.useRef(initialFind?.line ?? null);
             const idRef = React.useRef(id);
             idRef.current = id;
 
@@ -2974,6 +3052,60 @@ window.__ModuleLoader__.load({
 
             React.useEffect(() => () => { if (noticeRef.current) clearTimeout(noticeRef.current); }, []);
             React.useEffect(() => { setMenuOpen(false); }, [id]);
+
+            // Opened from an all-terminal search result: the bar opens on that
+            // query and the first hit at or after the clicked line is selected.
+            React.useEffect(() => {
+              if (!initialFind) return;
+              jumpRef.current = initialFind.line ?? null;
+              setFindOpen(true);
+              setFindText(initialFind.query ?? '');
+            }, [initialFind]);
+
+            React.useEffect(() => {
+              if (!findOpen || findText === '') { setHits(null); setHitSel(0); setFindErr(''); return; }
+              let alive = true;
+              const seq = ++findSeq.current;
+              const timer = setTimeout(async () => {
+                try {
+                  const r = await call('st.search', { id, query: findText, matchCase: findCase, regex: findRegex, sinceLine: rows.length ? rows[0].n : 0, maxMatches: ST_VIEW_LINES });
+                  if (!alive || seq !== findSeq.current) return;
+                  if (r?.ok !== true) { setHits(null); setFindErr(fmtStError(r?.error, t('stFailed'))); return; }
+                  const result = r.value?.results?.[0];
+                  const matches = Array.isArray(result?.matches) ? result.matches : [];
+                  const first = rows.length ? rows[0].n : 0;
+                  setHits({ matches, total: result?.total ?? matches.length, partial: (terminal?.startLine ?? 0) < first });
+                  setFindErr('');
+                  setHitSel(() => {
+                    const want = jumpRef.current;
+                    jumpRef.current = null;
+                    if (want === null) return 0;
+                    const i = matches.findIndex((m) => m.line >= want);
+                    return i < 0 ? Math.max(0, matches.length - 1) : i;
+                  });
+                } catch (err) {
+                  if (!alive || seq !== findSeq.current) return;
+                  setHits(null); setFindErr(err?.message ?? String(err));
+                }
+              }, 200);
+              return () => { alive = false; clearTimeout(timer); };
+            }, [findOpen, findText, findCase, findRegex, id]);
+
+            // Keep the selected hit in view; navigating away from the bottom
+            // stops following the live output.
+            React.useEffect(() => {
+              const m = hits?.matches[hitSel];
+              const pre = preRef.current;
+              if (!m || !pre) return;
+              const el = pre.querySelector(`[data-n="${m.line}"]`);
+              if (!el) return;
+              const pb = pre.getBoundingClientRect();
+              const eb = el.getBoundingClientRect();
+              if (eb.top < pb.top || eb.bottom > pb.bottom) {
+                setFollow(false);
+                el.scrollIntoView({ block: 'center' });
+              }
+            }, [hitSel, hits]);
             // The overflow menu closes on outside press or Escape.
             React.useEffect(() => {
               if (!menuOpen || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
@@ -3050,11 +3182,53 @@ window.__ModuleLoader__.load({
               { key: 'clear', icon: 'clear', label: t('stClearView'), run: () => { clearedRef.current = Math.max(0, (sinceRef.current ?? 0) - 1); setRows([]); setFollow(true); } },
               { key: 'close', icon: 'close', label: t('stClose'), danger: true, run: () => void closeTerminal() },
             ];
+            const stepHit = (dir) => {
+              if (!hits || hits.matches.length === 0) return;
+              const n = hits.matches.length;
+              setHitSel((s) => (s + dir + n) % n);
+            };
+            const openFind = () => {
+              setFindOpen(true);
+              setTimeout(() => { const el = findInputRef.current; if (el) { el.focus(); el.select(); } }, 0);
+            };
+            const closeFind = () => { setFindOpen(false); setHits(null); setFindErr(''); };
+            const onRootKeyDown = (e) => {
+              if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+                e.preventDefault();
+                openFind();
+              }
+            };
+            const hitLines = React.useMemo(() => {
+              const map = new Map();
+              for (const m of hits?.matches ?? []) {
+                if (!map.has(m.line)) map.set(m.line, []);
+                map.get(m.line).push(m);
+              }
+              return map;
+            }, [hits]);
+            const currentHit = hits?.matches[hitSel];
+            const renderRow = (row) => {
+              const ms = hitLines.get(row.n);
+              if (!ms) return row.text === '' ? ' ' : row.text;
+              const parts = [];
+              let pos = 0;
+              for (const m of ms) {
+                if (m.col < pos) continue;
+                if (m.col > pos) parts.push(row.text.slice(pos, m.col));
+                const cur = currentHit && currentHit.line === m.line && currentHit.col === m.col;
+                parts.push(React.createElement('mark', { key: `${m.col}`, className: cur ? 'dsh-tools-stHit dsh-tools-stHitCur' : 'dsh-tools-stHit' }, row.text.slice(m.col, m.col + m.length)));
+                pos = m.col + m.length;
+              }
+              if (pos < row.text.length) parts.push(row.text.slice(pos));
+              return parts.length ? parts : ' ';
+            };
             const running = terminal?.state === 'running';
             const title = terminal?.name ?? id;
             const meta = terminal ? `${terminal.cols}×${terminal.rows} · ${terminal.endLine - terminal.startLine} ${t('stLines')}` : '';
             const canType = running && !busy;
-            return React.createElement('div', { className: 'dsh-tools-st', ref: stThemeRef },
+            const hitCount = hits ? (hits.matches.length > 0 ? `${hitSel + 1} / ${hits.total}` : t('stFindNone')) : '';
+            const status = error || findErr || notice || (hits?.partial ? t('stFindPartial') : '') || meta;
+            return React.createElement('div', { className: 'dsh-tools-st', ref: stThemeRef, onKeyDown: onRootKeyDown },
               React.createElement('div', { className: 'dsh-tools-stNavBar' },
                 onBack ? React.createElement('button', { className: 'dsh-tools-stIconBtn', type: 'button', title: t('stBack'), 'aria-label': t('stBack'), onClick: onBack },
                   React.createElement(StIcon, { name: 'back' })) : null,
@@ -3063,15 +3237,41 @@ window.__ModuleLoader__.load({
                   React.createElement('div', { className: 'dsh-tools-stNavBarSub', title: terminal?.cwd ?? '' }, terminal?.cwd ?? '')),
                 terminal ? React.createElement(StBadge, { terminal }) : null,
                 React.createElement('div', { className: 'dsh-tools-stMenuAnchor', ref: menuRef },
+                  React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain', type: 'button', title: t('stFind') + ' (Ctrl+F)', 'aria-label': t('stFind'), onClick: openFind },
+                    React.createElement(StIcon, { name: 'search' })),
                   React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain', type: 'button', title: t('stMore'), 'aria-label': t('stMore'), 'aria-haspopup': 'menu', 'aria-expanded': menuOpen, onClick: () => setMenuOpen((open) => !open) },
                     React.createElement(StIcon, { name: 'more' })),
                   menuOpen ? React.createElement('div', { className: 'dsh-tools-stMenu', role: 'menu' },
                     ...menuItems.map((item) => React.createElement('button', { key: item.key, className: 'dsh-tools-stMenuItem' + (item.danger ? ' dsh-tools-stMenuDanger' : ''), type: 'button', role: 'menuitem', onClick: item.run },
                       React.createElement(StIcon, { name: item.icon, size: 15 }), item.label))) : null),
               ),
+              findOpen ? React.createElement('div', { className: 'dsh-tools-stFind', role: 'search', 'aria-label': t('stFind') },
+                React.createElement('div', { className: 'dsh-tools-stFindField' },
+                  React.createElement(StIcon, { name: 'search', size: 14 }),
+                  React.createElement('input', { ref: findInputRef, className: 'dsh-tools-stFindInput', value: findText, placeholder: t('stFindPlaceholder'), 'aria-label': t('stFind'),
+                    spellCheck: false, autoComplete: 'off', autoFocus: true,
+                    onChange: (e) => setFindText(e.target.value),
+                    onKeyDown: (e) => {
+                      if (e.nativeEvent?.isComposing) return;
+                      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
+                      else if (e.key === 'Enter') { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
+                      else if (e.key === 'F3') { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
+                    } }),
+                  findText !== '' ? React.createElement('button', { className: 'dsh-tools-stFindClear', type: 'button', title: t('stClear'), 'aria-label': t('stClear'), onClick: () => setFindText('') },
+                    React.createElement(StIcon, { name: 'close', size: 11 })) : null),
+                React.createElement('button', { className: 'dsh-tools-stFindOpt', type: 'button', 'aria-pressed': findCase, title: t('stMatchCase'), onClick: () => setFindCase((v) => !v) }, 'Aa'),
+                React.createElement('button', { className: 'dsh-tools-stFindOpt', type: 'button', 'aria-pressed': findRegex, title: t('stRegex'), onClick: () => setFindRegex((v) => !v) }, '.*'),
+                React.createElement('span', { className: 'dsh-tools-stFindCount', 'aria-live': 'polite' }, hitCount),
+                React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain', type: 'button', disabled: !hits || hits.matches.length === 0, title: t('stFindPrev'), 'aria-label': t('stFindPrev'), onClick: () => stepHit(-1) },
+                  React.createElement(StIcon, { name: 'up', size: 14 })),
+                React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain', type: 'button', disabled: !hits || hits.matches.length === 0, title: t('stFindNext'), 'aria-label': t('stFindNext'), onClick: () => stepHit(1) },
+                  React.createElement(StIcon, { name: 'down', size: 14 })),
+                React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPlain', type: 'button', title: t('stFindClose'), 'aria-label': t('stFindClose'), onClick: closeFind },
+                  React.createElement(StIcon, { name: 'close', size: 14 })))
+                : null,
               React.createElement('div', { className: 'dsh-tools-stBody' },
                 React.createElement('pre', { className: 'dsh-tools-stPre', ref: preRef, onScroll },
-                  rows.map((row) => React.createElement('div', { key: row.n, 'data-n': row.n, className: stIsAiRow(row.text) ? 'dsh-tools-stAi' : undefined }, row.text === '' ? ' ' : row.text))),
+                  rows.map((row) => React.createElement('div', { key: row.n, 'data-n': row.n, className: stIsAiRow(row.text) ? 'dsh-tools-stAi' : undefined }, renderRow(row)))),
                 !follow ? React.createElement('button', { className: 'dsh-tools-stJump', type: 'button', onClick: jump },
                   React.createElement(StIcon, { name: 'down', size: 14 }), t('stLatest')) : null,
               ),
@@ -3084,7 +3284,7 @@ window.__ModuleLoader__.load({
                   React.createElement(StIcon, { name: 'send' }))),
               React.createElement('div', { className: 'dsh-tools-stActions' },
                 React.createElement('button', { className: 'dsh-tools-stBtn dsh-tools-stBtnSm', type: 'button', disabled: !running || busy, title: t('stInterruptHint'), onClick: () => signal('SIGINT') }, t('stInterrupt')),
-                React.createElement('span', { className: error ? 'dsh-tools-stNote dsh-tools-stErr' : 'dsh-tools-stNote', role: error ? 'alert' : undefined }, error || notice || meta),
+                React.createElement('span', { className: (error || findErr) ? 'dsh-tools-stNote dsh-tools-stErr' : 'dsh-tools-stNote', role: (error || findErr) ? 'alert' : undefined }, status),
               ),
             );
           };
@@ -3099,8 +3299,14 @@ window.__ModuleLoader__.load({
             const [busy, setBusy] = React.useState(false);
             const [sheet, setSheet] = React.useState(false);
             const [draftName, setDraftName] = React.useState('');
+            // All-terminals search (Host-side, every retained transcript)
+            const [search, setSearch] = React.useState('');
+            const [searchRes, setSearchRes] = React.useState(null);
+            const [searchErr, setSearchErr] = React.useState('');
+            const [jump, setJump] = React.useState(null); // { query, line } handed to the console
             const listRef = React.useRef(null);
             const mountedRef = React.useRef(true);
+            const searchSeq = React.useRef(0);
             React.useEffect(() => () => { mountedRef.current = false; }, []);
             const refresh = React.useCallback(async () => {
               try {
@@ -3125,6 +3331,25 @@ window.__ModuleLoader__.load({
               const timer = typeof setInterval === 'function' ? setInterval(() => { void refresh(); }, 3000) : null;
               return () => { if (timer !== null) clearInterval(timer); };
             }, [refresh]);
+            React.useEffect(() => {
+              const q = search.trim();
+              if (q === '') { setSearchRes(null); setSearchErr(''); return; }
+              let alive = true;
+              const seq = ++searchSeq.current;
+              const timer = setTimeout(async () => {
+                try {
+                  const r = await call('st.search', { query: q, maxMatches: 50 });
+                  if (!alive || seq !== searchSeq.current) return;
+                  if (r?.ok !== true) { setSearchRes(null); setSearchErr(fmtStError(r?.error, t('stFailed'))); return; }
+                  setSearchErr('');
+                  setSearchRes(r.value ?? { results: [] });
+                } catch (err) {
+                  if (!alive || seq !== searchSeq.current) return;
+                  setSearchRes(null); setSearchErr(err?.message ?? String(err));
+                }
+              }, 300);
+              return () => { alive = false; clearTimeout(timer); };
+            }, [search]);
 
             // New terminals start in the workspace the user is looking at
             // (main-view session cwd); the Host falls back to the home dir.
@@ -3159,19 +3384,50 @@ window.__ModuleLoader__.load({
               finally { setBusy(false); }
             };
             const openSheet = () => { setDraftName(''); setError(''); setSheet(true); };
+            const openHit = (id, line) => { setJump({ query: search.trim(), line: line ?? null }); setSelected(id); };
 
             const terminals = state?.terminals ?? [];
             const current = terminals.find((item) => item.id === selected);
             if (current) {
               return React.createElement('div', { className: 'dsh-tools-st', style: { height: '100%' }, ref: stThemeRef },
-                React.createElement(StConsole, { key: current.id, id: current.id, onBack: () => setSelected(''), onClosed: () => setSelected('') }));
+                React.createElement(StConsole, { key: current.id, id: current.id, initialFind: jump, onBack: () => { setJump(null); setSelected(''); }, onClosed: () => setSelected('') }));
             }
             const max = Number.isInteger(state?.max) ? state.max : 8;
             const maxed = terminals.length >= max;
             const cwd = stMainViewCwd();
+            const searching = search.trim() !== '';
+            const hitGroups = (searchRes?.results ?? []).filter((group) => group.total > 0);
             let content;
             if (state === null) {
               content = [0, 1, 2].map((i) => React.createElement('div', { key: i, className: 'dsh-tools-stSkel', 'aria-hidden': 'true' }));
+            } else if (searching) {
+              content = searchRes === null
+                ? [0, 1].map((i) => React.createElement('div', { key: i, className: 'dsh-tools-stSkel', 'aria-hidden': 'true' }))
+                : hitGroups.length === 0
+                  ? [React.createElement('div', { key: 'empty', className: 'dsh-tools-stEmpty', role: 'status' },
+                    React.createElement('div', { className: 'dsh-tools-stEmptyIcon' }, React.createElement(StIcon, { name: 'search', size: 28 })),
+                    React.createElement('div', { className: 'dsh-tools-stEmptyTitle' }, t('stFindNone')),
+                    React.createElement('div', { className: 'dsh-tools-stEmptyText' }, t('stSearchNone')))]
+                  : [
+                    React.createElement('div', { key: 'label', className: 'dsh-tools-stSection' }, t('stFind')),
+                    React.createElement('div', { key: 'group', className: 'dsh-tools-stGroup' },
+                      hitGroups.map((group) => {
+                        const running = group.state === 'running';
+                        const dir = terminals.find((item) => item.id === group.id)?.cwd ?? '';
+                        const shown = group.matches.slice(0, 5);
+                        return React.createElement('div', { key: group.id, className: 'dsh-tools-stGroupItem' },
+                          React.createElement('div', { className: 'dsh-tools-stItem', role: 'listitem', tabIndex: 0,
+                            onClick: () => openHit(group.id, group.matches[0]?.line),
+                            onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openHit(group.id, group.matches[0]?.line); } } },
+                            React.createElement('span', { className: 'dsh-tools-stDot' + (running ? ' dsh-tools-stDotRun' : ''), 'aria-hidden': 'true' }),
+                            React.createElement('div', { className: 'dsh-tools-stItemMain' },
+                              React.createElement('span', { className: 'dsh-tools-stItemName' }, group.name),
+                              React.createElement('span', { className: 'dsh-tools-stItemMeta', title: dir }, `${group.total}${group.truncated ? '+' : ''} ${t('stHitCount')} · ${dir}`))),
+                          ...shown.map((m) => React.createElement('button', { key: `${group.id}:${m.line}:${m.col}`, className: 'dsh-tools-stResultLine', type: 'button', title: m.text,
+                            onClick: () => openHit(group.id, m.line) }, stMarkMatch(m.text, m.textCol ?? m.col, m.length))),
+                          group.total > shown.length ? React.createElement('div', { key: group.id + ':more', className: 'dsh-tools-stResultLast' }, `+${group.total - shown.length}`) : null);
+                      })),
+                  ];
             } else if (terminals.length === 0) {
               content = React.createElement('div', { className: 'dsh-tools-stEmpty', role: 'status' },
                 React.createElement('div', { className: 'dsh-tools-stEmptyIcon' }, React.createElement(StIcon, { name: 'terminal', size: 28 })),
@@ -3220,11 +3476,19 @@ window.__ModuleLoader__.load({
                 React.createElement('button', { className: 'dsh-tools-stIconBtn dsh-tools-stIconBtnPri', type: 'button', title: t('stNew'), 'aria-label': t('stNew'),
                   disabled: busy || state?.available === false || maxed, onClick: openSheet },
                   React.createElement(StIcon, { name: 'plus', size: 18 }))),
+              state && state.available !== false ? React.createElement('div', { className: 'dsh-tools-stSearch', role: 'search' },
+                React.createElement(StIcon, { name: 'search', size: 14 }),
+                React.createElement('input', { className: 'dsh-tools-stSearchInput', value: search, placeholder: t('stSearchAll'), 'aria-label': t('stSearchAll'),
+                  spellCheck: false, autoComplete: 'off',
+                  onChange: (e) => setSearch(e.target.value),
+                  onKeyDown: (e) => { if (e.key === 'Escape' && search !== '') { e.preventDefault(); setSearch(''); } } }),
+                search !== '' ? React.createElement('button', { className: 'dsh-tools-stSearchClear', type: 'button', title: t('stClear'), 'aria-label': t('stClear'), onClick: () => setSearch('') },
+                  React.createElement(StIcon, { name: 'close', size: 11 })) : null) : null,
               React.createElement('div', { className: 'dsh-tools-stScroll' },
                 content,
                 maxed ? React.createElement('div', { className: 'dsh-tools-stHint' }, t('stMaxed')) : null,
                 state?.available === false ? React.createElement('div', { className: 'dsh-tools-stBanner', role: 'alert' }, t('stUnavailable')) : null,
-                error ? React.createElement('div', { className: 'dsh-tools-stBanner', role: 'alert' }, error) : null,
+                error || searchErr ? React.createElement('div', { className: 'dsh-tools-stBanner', role: 'alert' }, error || searchErr) : null,
                 React.createElement('div', { className: 'dsh-tools-stHint' },
                   React.createElement('div', null, t('stAiHint')),
                   React.createElement('div', null,

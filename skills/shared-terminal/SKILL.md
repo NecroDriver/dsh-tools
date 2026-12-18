@@ -1,7 +1,7 @@
 ---
 name: shared-terminal
-description: 在「共享终端」里运行 dev server、watcher、构建、tunnel、java -jar 等长驻命令——用户在页面上能直接看到实时输出，任何会话的 AI 都能读取、等待就绪、重启同一个进程（shared_terminal_* 工具）。
-whenToUse: 准备启动任何长时间运行的进程（pnpm dev / npm run dev / nuxt dev / vite / nest / spring boot / go run / watch 模式），或需要 tty 的交互命令时，先走这个 skill，而不是 run_in_background 或私有的 pwsh 后台任务。
+description: 在「共享终端」里运行 dev server、watcher、构建、tunnel、java -jar 等长驻命令——用户在页面上能直接看到实时输出，任何会话的 AI 都能读取、搜索日志、等待就绪、重启同一个进程（shared_terminal_* 工具）。
+whenToUse: 准备启动任何长时间运行的进程（pnpm dev / npm run dev / nuxt dev / vite / nest / spring boot / go run / watch 模式），需要 tty 的交互命令，或在某个 dev 服务的日志里找报错 / 某行输出时，先走这个 skill，而不是 run_in_background 或私有的 pwsh 后台任务。
 ---
 
 # 共享终端（shared terminal）
@@ -42,6 +42,13 @@ whenToUse: 准备启动任何长时间运行的进程（pnpm dev / npm run dev /
    `shared_terminal_read { "id": "T1", "lines": 80 }`（最新 80 行）
    进度条 / 原地重绘的程序（webpack、vitest watch）把 `sinceLine` 往回减 10 行。
 
+   **找东西用搜索，不要一页页翻**：
+   `shared_terminal_search { "id": "T1", "query": "error", "context": 2 }`
+   - 返回匹配行的 `line` / `col` / `text`（长行只保留匹配位置附近 240 字符），`context` 带上下文行（在 `blocks` 里）；
+   - `regex: true` 时 `query` 是 JS 正则（有 1.5 秒超时保护，别写回溯爆炸的模式）；`matchCase: true` 区分大小写；
+   - 省略 `id` 则搜 **所有** 共享终端，结果按终端分组（`results[]`）——"哪个服务报错了"这类问题一次调用就够；
+   - 每个终端最多保留 20000 行；`truncated: true` 表示匹配数被 `maxMatches`（默认 2000，只保留最新的）截断了。
+
 5. **等待某个事件**
    `shared_terminal_wait { "id": "T1", "until": "compiled", "waitMs": 30000 }`
 
@@ -70,5 +77,7 @@ whenToUse: 准备启动任何长时间运行的进程（pnpm dev / npm run dev /
 | `st-not-found` | id 写错或终端已关闭；`shared_terminal_list` 看当前 id 列表 |
 | `st-exited` | 终端已退出（shell 被关掉）；重新 `shared_terminal_open` |
 | `st-limit` | 已到 8 个上限，先 `shared_terminal_close` 不用的 |
+| `st-bad-query` | 搜索词为空 / 超过 200 字符，或正则写错了（`regex: true` 时） |
+| `st-search-failed` | 正则跑得太慢被中止（1.5 秒）；换成更简单的模式或用字面量搜 |
 | `send` 立刻返回，输出里是命令本身 | `until` 匹配到了回显，换一个只在输出里出现的词 |
 | 日志里出现 `+ ~~`、`CategoryInfo` | 这是 PowerShell 的错误报表，上面一行就是真正的错误 |
