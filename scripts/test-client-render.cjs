@@ -240,6 +240,7 @@ const stubs = {
     { path: 'src/gone.js', status: 'D', staged: true, orig: null },
   ], truncated: false } }),
   'sc.diff': () => ({ ok: true, value: { diff: 'diff --git a/f.txt b/f.txt\nindex 111..222 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n-hello\n+world\n ctx' } }),
+  'sc.image': () => ({ ok: false, error: { code: 'not-image', message: 'not an image' } }), // overridden by the v0.12.1 block
   'sc.commitMessage': () => ({ ok: true, value: { draft: 'feat: add things', lang: 'zh' } }),
   'sc.commit': () => ({ ok: true, value: { commit: 'abc1234', count: 1 } }),
   'sc.push': () => ({ ok: true, value: { output: 'pushed' } }),
@@ -555,6 +556,91 @@ const runEffects = async () => {
   await settle(); await step();
   check('back to unified', findAll(tree, byClass('dsh-tools-scDiffSplit')).length === 0
     && findAll(tree, byClass('dsh-tools-scDiff')).length === 1);
+
+  // 2c) v0.12.1 picture preview (用户需求 2026-12-18：图片格式需要支持预览).
+  //     Image files open a before/after preview instead of a text diff:
+  //     new → working copy only, deleted → HEAD only, modified → both;
+  //     over the size cap → note without data; Host failure → error note.
+  const statusStub = stubs['sc.status'];
+  const pngSide = (w, h, data) => ({ size: 64, data, width: w, height: h });
+  stubs['sc.status'] = () => ({ ok: true, value: { repo: 'C:/t/repo-a', branch: 'main', files: [
+    { path: 'src/new.png', status: 'A', staged: false, orig: null },
+    { path: 'src/mod.png', status: 'M', staged: false, orig: null },
+    { path: 'src/gone.png', status: 'D', staged: true, orig: null },
+    { path: 'src/huge.png', status: 'M', staged: false, orig: null },
+    { path: 'src/broken.png', status: 'M', staged: false, orig: null },
+  ], truncated: false } });
+  stubs['sc.image'] = (payload) => {
+    const value = {
+      'src/new.png': { mime: 'image/png', head: null, current: pngSide(16, 9, 'TmV3') },
+      'src/mod.png': { mime: 'image/png', head: pngSide(40, 30, 'SGVhZA=='), current: pngSide(80, 60, 'Q3Vycg==') },
+      'src/gone.png': { mime: 'image/png', head: pngSide(4, 4, 'R29uZQ=='), current: null },
+      'src/huge.png': { mime: 'image/png', head: { tooLarge: true, size: 9437184 }, current: { tooLarge: true, size: 10485760 } },
+    }[payload.file];
+    return value
+      ? { ok: true, value: { repo: payload.repo, file: payload.file, ...value } }
+      : { ok: false, error: { code: 'not-image', message: 'not an image' } };
+  };
+  const refresh = async () => {
+    findAll(tree, byClass('dsh-tools-scIconBtn')).find((b) => b.props.title === '刷新').props.onClick();
+    await settle(); await settle(); await settle();
+    tree = render();
+  };
+  const openFile = async (path) => {
+    findAll(tree, byClass('dsh-tools-scFileMain')).find((b) => b.props.title === path).props.onClick();
+    await settle(); await step();
+  };
+  const imageNodes = () => findAll(tree, (n) => n.type === 'img' && byClass('dsh-tools-scImage')(n));
+  const imageLabels = () => findAll(tree, byClass('dsh-tools-scImageLabel'))
+    .map((l) => l.children.map((c) => c.children[0]).join('|')).join(';');
+  const diffCallsFor = (path) => calls.filter((c) => c.method === 'sc.diff' && c.payload.file === path).length;
+  await refresh();
+  check('image fixture listed (5 files)', findAll(tree, byClass('dsh-tools-scFile')).length === 5);
+  await openFile('src/mod.png');
+  check('modified image → HEAD + current previews, both data URLs',
+    imageNodes().length === 2 && imageNodes().every((img) => String(img.props.src).startsWith('data:image/png;base64,')),
+    JSON.stringify(imageNodes().map((img) => img.props.src)));
+  check('labels carry dimensions · size',
+    imageLabels() === '改动前（HEAD）|40 × 30 · 64 B;改动后（当前）|80 × 60 · 64 B', imageLabels());
+  check('no text diff for an image file',
+    findAll(tree, byClass('dsh-tools-scDiff')).length === 0 && findAll(tree, byClass('dsh-tools-scDiffBar')).length === 0
+    && diffCallsFor('src/mod.png') === 0);
+  const modCall = calls.filter((c) => c.method === 'sc.image' && c.payload.file === 'src/mod.png').pop();
+  check('sc.image payload for a modified image',
+    modCall?.payload?.repo === 'C:/t/repo-a' && modCall?.payload?.file === 'src/mod.png'
+    && modCall?.payload?.untracked === false && modCall?.payload?.deleted === false && modCall?.payload?.orig === null,
+    JSON.stringify(modCall?.payload));
+  findAll(tree, byClass('dsh-tools-scImageBtn'))[0].props.onClick();
+  await settle(); await step();
+  check('clicking a preview opens the zoom overlay',
+    findAll(tree, byClass('dsh-tools-scZoom')).length === 1 && findAll(tree, byClass('dsh-tools-scZoomImg')).length === 1
+    && String(findAll(tree, byClass('dsh-tools-scZoomImg'))[0].props.src).startsWith('data:image/png;base64,SGVhZA=='));
+  const zoomBar = findAll(tree, byClass('dsh-tools-scZoomBar'))[0];
+  const zoomButtons = () => findAll(zoomBar, byClass('dsh-tools-scMini')).map((b) => b.children[0]);
+  check('zoom bar offers actual-size + close', zoomButtons().join(',') === '实际大小,关闭', zoomButtons().join(','));
+  const closeBtn = () => findAll(findAll(tree, byClass('dsh-tools-scZoomBar'))[0], byClass('dsh-tools-scMini'))
+    .find((b) => b.children[0] === '关闭');
+  closeBtn().props.onClick();
+  await settle(); await step();
+  check('close leaves the zoom overlay', findAll(tree, byClass('dsh-tools-scZoom')).length === 0);
+  await openFile('src/new.png');
+  check('new image → working copy only, labelled 新文件',
+    imageNodes().length === 1 && imageLabels() === '新文件|16 × 9 · 64 B', imageLabels());
+  check('new image payload sets untracked', calls.filter((c) => c.method === 'sc.image').pop()?.payload?.untracked === true);
+  await openFile('src/gone.png');
+  check('deleted image → HEAD only, labelled 将删除的文件（HEAD）',
+    imageNodes().length === 1 && imageLabels() === '将删除的文件（HEAD）|4 × 4 · 64 B', imageLabels());
+  check('deleted image payload sets deleted', calls.filter((c) => c.method === 'sc.image').pop()?.payload?.deleted === true);
+  await openFile('src/huge.png');
+  check('over the size cap → note per side, no <img>',
+    imageNodes().length === 0 && findAll(tree, byClass('dsh-tools-scImageNote')).length === 2
+    && findAll(tree, byClass('dsh-tools-scImageNote')).every((n) => n.children[0] === '图片太大，无法预览'));
+  await openFile('src/broken.png');
+  check('Host failure → error note',
+    imageNodes().length === 0 && findAll(tree, byClass('dsh-tools-scNote')).some((n) => String(n.props.className).includes('is-error')));
+  stubs['sc.status'] = statusStub;
+  await refresh();
+  check('fixture restored (3 files)', findAll(tree, byClass('dsh-tools-scFile')).length === 3);
 
   // 3) partial selection → commit bar
   const boxes = findAll(tree, (n) => n.type === 'input' && n.props.type === 'checkbox');

@@ -18,6 +18,10 @@ window.__ModuleLoader__.load({
     // generate button degrades away and the More menu still works.
     let React = null;
     try { React = require('react'); } catch { React = null; }
+    // v0.12.1: the image zoom overlay portals into <body> when react-dom is
+    // reachable; otherwise it renders in place (position:fixed).
+    let scCreatePortal = null;
+    try { scCreatePortal = require('react-dom')?.createPortal ?? null; } catch { scCreatePortal = null; }
 
     const DICTS = {
       zh: {
@@ -129,6 +133,17 @@ window.__ModuleLoader__.load({
         scDiffStyleTitle: '切换比对方向（横向并排 / 纵向逐行）',
         scDiffSplit: '横向',
         scDiffUnified: '纵向',
+        scImageNew: '新文件',
+        scImageHead: '改动前（HEAD）',
+        scImageCurrent: '改动后（当前）',
+        scImageDeleted: '将删除的文件（HEAD）',
+        scImageTooLarge: '图片太大，无法预览',
+        scImageOpen: '点击查看大图',
+        scImageClose: '关闭',
+        scImageFit: '适应窗口',
+        scImageActual: '实际大小',
+        scImageFailed: '图片加载失败',
+        scImageNone: '没有可预览的图片',
         scSelectHint: '勾选文件后可单笔提交',
         scRevert: '撤销',
         scRevertHint: '撤销此文件的改动：修改/删除还原，新增删除',
@@ -338,6 +353,17 @@ window.__ModuleLoader__.load({
         scDiffStyleTitle: 'Toggle diff layout (side-by-side / unified)',
         scDiffSplit: 'Side-by-side',
         scDiffUnified: 'Unified',
+        scImageNew: 'New file',
+        scImageHead: 'Before (HEAD)',
+        scImageCurrent: 'After (working copy)',
+        scImageDeleted: 'Deleted file (HEAD)',
+        scImageTooLarge: 'Image too large to preview',
+        scImageOpen: 'Click to enlarge',
+        scImageClose: 'Close',
+        scImageFit: 'Fit to window',
+        scImageActual: 'Actual size',
+        scImageFailed: 'Failed to load image',
+        scImageNone: 'Nothing to preview',
         scSelectHint: 'Select files to commit them alone',
         scRevert: 'Revert',
         scRevertHint: 'Revert this file: edits/deletions are restored, additions deleted',
@@ -740,6 +766,21 @@ window.__ModuleLoader__.load({
       // v0.7.9 diff-layout toggle: slim bar above the diff with the switch,
       // then either the classic unified <pre> or a side-by-side grid.
       '.dsh-tools-scDiffBar{display:flex;justify-content:flex-end;align-items:center;padding:3px 10px;border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2,rgba(0,0,0,.18));}',
+      // v0.12.1 image previews: before/after cells on a checkerboard (so
+      // transparency reads), click → full-window zoom overlay.
+      '.dsh-tools-scImageView{display:flex;flex-wrap:wrap;gap:8px;padding:8px 10px;border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2,rgba(0,0,0,.18));}',
+      '.dsh-tools-scImageCell{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:4px;}',
+      '.dsh-tools-scImageLabel{font-size:10.5px;color:var(--dsw-alias-label-secondary);display:flex;justify-content:space-between;gap:6px;font-variant-numeric:tabular-nums;}',
+      '.dsh-tools-scImageBtn{display:block;width:100%;padding:0;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:repeating-conic-gradient(rgba(128,128,128,.14) 0% 25%,transparent 0% 50%) 50% / 14px 14px;cursor:zoom-in;overflow:hidden;line-height:0;}',
+      '.dsh-tools-scImageBtn:hover{border-color:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.3));}',
+      '.dsh-tools-scImage{display:block;max-width:100%;max-height:320px;margin:0 auto;object-fit:contain;}',
+      '.dsh-tools-scImageNote{padding:10px;font-size:11.5px;color:var(--dsw-alias-label-secondary);}',
+      '.dsh-tools-scZoom{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.84);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:zoom-out;overflow:auto;}',
+      '.dsh-tools-scZoom.is-actual{align-items:flex-start;justify-content:flex-start;}',
+      '.dsh-tools-scZoomBar{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:8px 12px;color:#eee;font-size:12px;cursor:default;background:rgba(0,0,0,.6);border-radius:8px;}',
+      '.dsh-tools-scZoomBar .dsh-tools-scMini{background:rgba(255,255,255,.14);color:#fff;border-color:transparent;}',
+      '.dsh-tools-scZoomImg{max-width:calc(100vw - 48px);max-height:calc(100vh - 110px);object-fit:contain;cursor:zoom-in;background:repeating-conic-gradient(rgba(128,128,128,.14) 0% 25%,transparent 0% 50%) 50% / 14px 14px;}',
+      '.dsh-tools-scZoom.is-actual .dsh-tools-scZoomImg{max-width:none;max-height:none;}',
       // v0.7.10 VSCode-style: full-row tint backgrounds + inset edge markers
       // instead of text color alone. The rgba tints are deliberately not
       // theme tokens — they must read on both light and dark aliases the way
@@ -3918,6 +3959,101 @@ window.__ModuleLoader__.load({
             return React.createElement('div', { className: 'dsh-tools-scDiffSplit' }, cells);
           };
 
+          // v0.12.1 picture previews (用户需求：图片格式需要支持预览，否则看不到内容不好判断要不要提交).
+          // sc.image returns base64 for the working copy and, when the file is
+          // tracked, its HEAD version; each side is turned into an object URL
+          // once (data URL where the DOM API is missing, e.g. the render-test
+          // sandbox). The same extension set as the Host's imageMimeFor().
+          const SC_IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|svg|avif)$/i;
+          const isScImageFile = (path) => SC_IMAGE_EXT.test(String(path ?? ''));
+          const fmtScBytes = (n) => {
+            const bytes = Number(n);
+            if (!Number.isFinite(bytes) || bytes < 0) return '';
+            if (bytes < 1024) return `${bytes} B`;
+            if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+            return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+          };
+          const scImageUrls = new Set(); // object URLs to revoke when the panel unmounts
+          const scImageUrlCache = new WeakMap();
+          const scImageUrl = (side) => {
+            const cached = scImageUrlCache.get(side);
+            if (cached !== undefined) return cached;
+            let url = `data:${side.mime};base64,${side.data}`;
+            try {
+              if (typeof Blob === 'function' && typeof URL.createObjectURL === 'function') {
+                const binary = atob(side.data);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+                url = URL.createObjectURL(new Blob([bytes], { type: side.mime }));
+                scImageUrls.add(url);
+              }
+            } catch { /* data URL is good enough */ }
+            scImageUrlCache.set(side, url);
+            return url;
+          };
+
+          // Before/after cells: new file → working copy only; deleted → HEAD
+          // only; modified → HEAD next to the working copy.
+          const ScImageView = ({ image, file, t, onZoom }) => {
+            const cell = (side, label) => React.createElement('div', { className: 'dsh-tools-scImageCell', key: label },
+              React.createElement('div', { className: 'dsh-tools-scImageLabel' },
+                React.createElement('span', null, label),
+                React.createElement('span', null,
+                  [Number.isInteger(side.width) && Number.isInteger(side.height) ? `${side.width} × ${side.height}` : '', fmtScBytes(side.size)]
+                    .filter((part) => part !== '').join(' · '))),
+              side.tooLarge === true
+                ? React.createElement('div', { className: 'dsh-tools-scImageNote' }, t('scImageTooLarge'))
+                : React.createElement('button', {
+                  type: 'button',
+                  className: 'dsh-tools-scImageBtn',
+                  title: t('scImageOpen'),
+                  'aria-label': `${t('scImageOpen')}: ${file}`,
+                  onClick: () => onZoom(side, label),
+                }, React.createElement('img', { className: 'dsh-tools-scImage', src: scImageUrl(side), alt: `${label} ${file}` })));
+            const cells = [];
+            if (image.head !== null && image.current !== null) cells.push(cell(image.head, t('scImageHead')));
+            if (image.head !== null && image.current === null) cells.push(cell(image.head, t('scImageDeleted')));
+            if (image.current !== null) cells.push(cell(image.current, image.head !== null ? t('scImageCurrent') : t('scImageNew')));
+            if (cells.length === 0) return React.createElement('div', { className: 'dsh-tools-scImageNote' }, t('scImageNone'));
+            return React.createElement('div', { className: 'dsh-tools-scImageView' }, cells);
+          };
+
+          // Full-window overlay: backdrop click / Esc closes, image click
+          // toggles fit ↔ actual size.
+          const ScZoomOverlay = ({ zoom, t, onClose }) => {
+            React.useEffect(() => {
+              if (typeof globalThis.addEventListener !== 'function') return () => {};
+              const onKey = (event) => { if (event?.key === 'Escape') onClose(); };
+              globalThis.addEventListener('keydown', onKey);
+              return () => { globalThis.removeEventListener('keydown', onKey); };
+            }, [onClose]);
+            const toggle = () => zoom.onToggle();
+            const overlay = React.createElement('div', {
+              className: `dsh-tools-scZoom${zoom.actual ? ' is-actual' : ''}`,
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': zoom.label,
+              onClick: onClose,
+            },
+            React.createElement('div', { className: 'dsh-tools-scZoomBar', onClick: (event) => event.stopPropagation() },
+              React.createElement('span', null, zoom.label),
+              React.createElement('button', { type: 'button', className: 'dsh-tools-scMini', onClick: toggle },
+                zoom.actual ? t('scImageFit') : t('scImageActual')),
+              React.createElement('button', { type: 'button', className: 'dsh-tools-scMini', onClick: onClose }, t('scImageClose'))),
+            React.createElement('img', {
+              className: 'dsh-tools-scZoomImg',
+              src: zoom.src,
+              alt: zoom.label,
+              onClick: (event) => { event.stopPropagation(); toggle(); },
+            }));
+            try {
+              if (scCreatePortal !== null && typeof document !== 'undefined' && document.body !== null) {
+                return scCreatePortal(overlay, document.body);
+              }
+            } catch { /* fall through: render in place */ }
+            return overlay;
+          };
+
           const ScPanel = () => {
             const [repos, setRepos] = React.useState(null);      // null = loading
             const [reposError, setReposError] = React.useState('');
@@ -3930,6 +4066,15 @@ window.__ModuleLoader__.load({
             const [msgMap, setMsgMap] = React.useState({});
             const [busy, setBusy] = React.useState({});           // repo.id -> {op,error,note}
             const [diffStyle, setDiffStyle] = React.useState(readDiffStyle); // 'unified' | 'split' (v0.7.9)
+            const [zoom, setZoom] = React.useState(null); // v0.12.1 image zoom overlay
+            // Object URLs made for previews die with the panel.
+            React.useEffect(() => () => {
+              for (const url of scImageUrls) {
+                try { URL.revokeObjectURL(url); } catch { /* nothing to release */ }
+              }
+              scImageUrls.clear();
+            }, []);
+            const closeZoom = React.useCallback(() => setZoom(null), []);
 
             // opts.autoExpand (v0.9.3): a fresh open — mount or main-view
             // workspace switch — starts with the FIRST repository expanded and
@@ -4050,15 +4195,19 @@ window.__ModuleLoader__.load({
               if (diffState[key] === undefined) {
                 setDiffState((current) => ({ ...current, [key]: { loading: true } }));
                 try {
-                  const r = await call('sc.diff', {
-                    repo: repo.path,
-                    file: file.path,
-                    untracked: file.status === 'A' && file.staged !== true,
-                  });
+                  const image = isScImageFile(file.path);
+                  const untracked = file.status === 'A' && file.staged !== true;
+                  const r = await call(image ? 'sc.image' : 'sc.diff', image
+                    ? { repo: repo.path, file: file.path, untracked, deleted: file.status === 'D', orig: file.orig ?? null }
+                    : { repo: repo.path, file: file.path, untracked });
+                  if (image && r?.ok === true) {
+                    for (const side of [r.value?.current, r.value?.head]) if (side) side.mime = r.value.mime;
+                  }
                   setDiffState((current) => ({
                     ...current,
-                    [key]: r?.ok === true ? { text: typeof r.value?.diff === 'string' ? r.value.diff : '' }
-                      : { error: fmtError(r?.error, t('scDiffFailed')) },
+                    [key]: r?.ok !== true ? { error: fmtError(r?.error, t(image ? 'scImageFailed' : 'scDiffFailed')) }
+                      : image ? { image: r.value ?? { current: null, head: null } }
+                        : { text: typeof r.value?.diff === 'string' ? r.value.diff : '' },
                   }));
                 } catch (error) {
                   setDiffState((current) => ({ ...current, [key]: { error: error?.message ?? String(error) } }));
@@ -4571,7 +4720,14 @@ window.__ModuleLoader__.load({
                       diffOpen ? React.createElement('div', null,
                         ds === undefined || ds.loading ? React.createElement('div', { className: 'dsh-tools-scNote', style: { padding: '6px 12px' } }, '…')
                           : (ds.error !== undefined ? React.createElement('div', { className: 'dsh-tools-scNote is-error', style: { padding: '6px 12px' } }, ds.error)
-                            : React.createElement(React.Fragment, null,
+                            : (ds.image !== undefined
+                              ? React.createElement(ScImageView, {
+                                image: ds.image,
+                                file: file.path,
+                                t,
+                                onZoom: (side, label) => setZoom({ src: scImageUrl(side), label: `${label} · ${name}`, actual: false, onToggle: () => setZoom((cur) => (cur === null ? cur : { ...cur, actual: !cur.actual })) }),
+                              })
+                              : React.createElement(React.Fragment, null,
                               React.createElement('div', { className: 'dsh-tools-scDiffBar' },
                                 React.createElement('button', {
                                   type: 'button',
@@ -4585,7 +4741,7 @@ window.__ModuleLoader__.load({
                                   },
                                 }, icon(diffStyle === 'split' ? SC_COLS_GLYPH : SC_ROWS_GLYPH),
                                 React.createElement('span', null, diffStyle === 'split' ? t('scDiffSplit') : t('scDiffUnified')))),
-                              React.createElement(DiffView, { text: ds.text, split: diffStyle === 'split' })))) : null);
+                              React.createElement(DiffView, { text: ds.text, split: diffStyle === 'split' }))))) : null);
                   }) : null,
                   st.truncated ? React.createElement('div', { className: 'dsh-tools-scNote', style: { padding: '4px 12px' } }, t('scTruncated')) : null,
                   (busyState.error !== '' && busyState.error !== undefined) || (busyState.note !== '' && busyState.note !== undefined)
@@ -4680,6 +4836,7 @@ window.__ModuleLoader__.load({
                 className: 'dsh-tools-scBatchNote',
                 title: batchNote,
               }, batchNote)) : null,
+            zoom !== null ? React.createElement(ScZoomOverlay, { zoom, t, onClose: closeZoom }) : null,
             React.createElement('div', { className: 'dsh-tools-scBody' },
               repos === null ? React.createElement('div', { className: 'dsh-tools-scState' }, t('scLoading')) : null,
               repos !== null && reposError !== '' ? React.createElement('div', { className: 'dsh-tools-scState' },

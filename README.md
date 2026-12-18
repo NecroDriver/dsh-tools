@@ -26,7 +26,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 With HMR enabled the new version goes live without restarting the app: a saved
 `client.js` is remounted in every open window within ~0.5 s (or use 更多 →
 重载插件 to force it). Every release is tagged
-(`v0.12.0`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.12.1`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -118,6 +118,16 @@ the right sidebar pane:
   files: a synthetic all-plus new-file diff). A toggle above the diff switches
   between a unified view and a side-by-side comparison; the choice is
   remembered across sessions.
+- **Picture preview (v0.12.1)** — image files (`png jpg jpeg gif webp bmp ico
+  svg avif`) open a preview instead of a text diff, so you can see what you
+  are about to commit: a **modified** picture shows the HEAD version beside
+  the working copy, a **new** one the working copy alone, a **deleted** one the
+  HEAD version that would go away. Each cell carries its pixel dimensions and
+  file size; clicking it opens a full-window overlay (fit ↔ actual size,
+  Esc or backdrop click to close). Files over the size cap (6 MB, override with
+  the `DSH_TOOLS_SC_IMAGE_MAX_BYTES` environment variable) show their size
+  instead of the picture. The bytes come from the Host as base64 (`sc.image`)
+  and are turned into local object URLs — nothing leaves the machine.
 - Check a subset of files, then **commit** — the commit stages and commits only
   the checked paths, so unselected changes stay untouched in the working copy.
 - **AI 生成 / Generate message** asks the model to draft a commit message in

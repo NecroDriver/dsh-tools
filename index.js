@@ -349,6 +349,7 @@ const METHODS = {
   'sc.repos': handleScRepos,
   'sc.status': handleScStatus,
   'sc.diff': handleScDiff,
+  'sc.image': handleScImage,
   'sc.log': handleScLog,
   'sc.commitMessage': handleScCommitMessage,
   'sc.commit': handleScCommit,
@@ -1293,6 +1294,120 @@ async function handleScDiff(payload) {
     text = `${text.slice(0, SC_DIFF_MAX_CHARS)}\n… (diff truncated)`;
   }
   return { ok: true, value: { repo, file, diff: text } };
+}
+
+// ---- v0.12.1: image previews for the Source Control drawer -----------------
+// A changed picture has no readable diff ("Binary files differ"), so the
+// drawer shows the picture itself: the working-copy bytes plus the HEAD
+// version for a before/after pair when the file is tracked. The bytes travel
+// base64 inside the normal RPC — the GUI's auth covers every plugin route,
+// so a plain <img src> pointing at one would 401.
+// Read per call so a settings change (or a test) applies without a reload.
+const scImageMaxBytes = () => {
+  const raw = Number(process.env.DSH_TOOLS_SC_IMAGE_MAX_BYTES);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 6 * 1024 * 1024;
+};
+const SC_IMAGE_TYPES = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  bmp: 'image/bmp', ico: 'image/x-icon', svg: 'image/svg+xml', avif: 'image/avif',
+};
+
+/** Lower-cased extension → MIME for the formats the drawer can preview; null otherwise. */
+export function imageMimeFor(file) {
+  const dot = file.lastIndexOf('.');
+  if (dot < 0 || dot < file.lastIndexOf('/')) return null;
+  return SC_IMAGE_TYPES[file.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+/** Pixel size read from the file header (no decoding); null when unknown (svg, avif, truncated). */
+export function readImageSize(buf, mime) {
+  try {
+    if (mime === 'image/png' && buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    if (mime === 'image/gif' && buf.length >= 10 && buf.toString('latin1', 0, 3) === 'GIF') {
+      return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+    }
+    if (mime === 'image/bmp' && buf.length >= 26 && buf.toString('latin1', 0, 2) === 'BM') {
+      return { width: buf.readInt32LE(18), height: Math.abs(buf.readInt32LE(22)) };
+    }
+    if (mime === 'image/x-icon' && buf.length >= 8 && buf.readUInt32LE(0) === 0x00010000) {
+      return { width: buf[6] === 0 ? 256 : buf[6], height: buf[7] === 0 ? 256 : buf[7] };
+    }
+    if (mime === 'image/webp' && buf.length >= 30 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') {
+      const kind = buf.toString('latin1', 12, 16);
+      if (kind === 'VP8 ') return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      if (kind === 'VP8L') {
+        const bits = buf.readUInt32LE(21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+      }
+      if (kind === 'VP8X') return { width: buf.readUIntLE(24, 3) + 1, height: buf.readUIntLE(27, 3) + 1 };
+    }
+    if (mime === 'image/jpeg' && buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      // Walk the marker segments up to SOFn (height precedes width there).
+      let offset = 2;
+      while (offset + 9 < buf.length) {
+        if (buf[offset] !== 0xff) { offset += 1; continue; }
+        const marker = buf[offset + 1];
+        if (marker === 0xff) { offset += 1; continue; }
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { offset += 2; continue; }
+        const size = buf.readUInt16BE(offset + 2);
+        const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+        if (isSof) return { height: buf.readUInt16BE(offset + 5), width: buf.readUInt16BE(offset + 7) };
+        offset += 2 + size;
+      }
+    }
+  } catch { /* truncated header → unknown */ }
+  return null;
+}
+
+/** Base64 + size + pixel size for one preview side. `spec` null = working copy, else a `git show` spec. */
+async function scImageVersion(repo, file, mime, spec) {
+  let size;
+  const maxBytes = scImageMaxBytes();
+  if (spec === null) {
+    const absolute = resolve(repo, file);
+    try {
+      size = statSync(absolute).size;
+    } catch {
+      return null;
+    }
+    if (size > maxBytes) return { tooLarge: true, size };
+    const buffer = readFileSync(absolute);
+    return { size, data: buffer.toString('base64'), ...readImageSize(buffer, mime) };
+  }
+  try {
+    size = Number((await runGit(repo, ['cat-file', '-s', spec])).stdout.trim());
+  } catch {
+    return null; // no such version (new file)
+  }
+  if (!Number.isFinite(size)) return null;
+  if (size > maxBytes) return { tooLarge: true, size };
+  const result = await execFileAsync('git', ['-C', repo, 'show', spec], {
+    timeout: 20000, maxBuffer: maxBytes + 1024 * 1024, windowsHide: true, encoding: 'buffer',
+  });
+  const buffer = result.stdout;
+  return { size: buffer.length, data: buffer.toString('base64'), ...readImageSize(buffer, mime) };
+}
+
+async function handleScImage(payload) {
+  const repo = requireScRepo(payload);
+  if (repo === null) return failure('bad-request', 'A valid absolute repository path is required.');
+  const file = validateScFile(repo, isRecord(payload) ? payload.file : null);
+  if (file === null) return failure('bad-request', 'A valid in-repository file path is required.');
+  const mime = imageMimeFor(file);
+  if (mime === null) return failure('not-image', `${file} is not a previewable image.`);
+  const untracked = isRecord(payload) && payload.untracked === true;
+  const deleted = isRecord(payload) && payload.deleted === true;
+  const orig = isRecord(payload) && typeof payload.orig === 'string' && validateScFile(repo, payload.orig) !== null
+    ? payload.orig : file;
+  try {
+    const current = deleted ? null : await scImageVersion(repo, file, mime, null);
+    const head = untracked ? null : await scImageVersion(repo, file, mime, `HEAD:${orig}`);
+    return { ok: true, value: { repo, file, mime, current, head } };
+  } catch (error) {
+    return gitFailure(error, repo, 'git show');
+  }
 }
 
 async function handleScLog(payload) {

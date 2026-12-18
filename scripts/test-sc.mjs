@@ -10,6 +10,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, rmSync as rmFile, renameSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 
 if (spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true }).status !== 0) {
   console.error('git not available in PATH — cannot run SC integration test');
@@ -17,7 +18,7 @@ if (spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true }).sta
 }
 
 process.env.DSH_TOOLS_HOME = mkdtempSync(join(tmpdir(), 'dsh-tools-sc-home-'));
-import { apply, parsePorcelain } from '../index.js';
+import { apply, parsePorcelain, imageMimeFor, readImageSize } from '../index.js';
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -550,6 +551,81 @@ const statusPorcelain = git(confRepo, 'status', '--porcelain');
 check('rebase --abort leaves no rebase state and a clean tree',
   rebaseClean && statusPorcelain === '',
   `restate=${rebaseClean} status=${JSON.stringify(statusPorcelain)}`);
+
+// --- sc.image (v0.12.1): picture previews — new / modified / deleted, size + pixel dims ---
+// A real (all-transparent) RGBA PNG: signature + IHDR + IDAT + IEND with CRCs.
+const mkPng = (w, h) => {
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body) >>> 0);
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.alloc((w * 4 + 1) * h))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+};
+check('imageMimeFor maps previewable extensions only',
+  imageMimeFor('a/B.PNG') === 'image/png' && imageMimeFor('x.jpeg') === 'image/jpeg' && imageMimeFor('x.svg') === 'image/svg+xml'
+  && imageMimeFor('x.txt') === null && imageMimeFor('noext') === null && imageMimeFor('dir.d/file') === null);
+const pngSize = readImageSize(mkPng(37, 21), 'image/png');
+check('readImageSize reads PNG IHDR', pngSize?.width === 37 && pngSize?.height === 21, JSON.stringify(pngSize));
+const gifSize = readImageSize(Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.from([0x10, 0x00, 0x20, 0x00])]), 'image/gif');
+check('readImageSize reads GIF logical screen', gifSize?.width === 16 && gifSize?.height === 32, JSON.stringify(gifSize));
+// Minimal JPEG: SOI, APP0 (16 bytes), SOF0 with 8×6
+const mkJpeg = (w, h) => {
+  const sof = Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, (h >> 8) & 0xff, h & 0xff, (w >> 8) & 0xff, w & 0xff, 1, 1, 0x11, 0, 0, 0, 0]);
+  const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof, Buffer.from([0xff, 0xd9])]);
+};
+const jpgSize = readImageSize(mkJpeg(320, 240), 'image/jpeg');
+check('readImageSize walks JPEG markers to SOF0', jpgSize?.width === 320 && jpgSize?.height === 240, JSON.stringify(jpgSize));
+check('readImageSize → null for svg / truncated data',
+  readImageSize(Buffer.from('<svg/>'), 'image/svg+xml') === null && readImageSize(Buffer.alloc(3), 'image/png') === null);
+const repoImg = join(root, 'images');
+initRepo(repoImg);
+writeFileSync(join(repoImg, 'hero.png'), mkPng(40, 30));
+writeFileSync(join(repoImg, 'gone.png'), mkPng(4, 4));
+git(repoImg, 'add', '-A');
+git(repoImg, 'commit', '-m', 'base: images');
+writeFileSync(join(repoImg, 'hero.png'), mkPng(80, 60));           // modified
+writeFileSync(join(repoImg, 'banner.png'), mkPng(16, 9));          // new (untracked)
+rmFile(join(repoImg, 'gone.png'));                                  // deleted
+r = await post('sc.image', { repo: repoImg, file: 'banner.png', untracked: true });
+check('sc.image new file → current only, with dims + base64',
+  r.ok === true && r.value?.mime === 'image/png' && r.value?.head === null && r.value?.current?.width === 16
+  && r.value?.current?.height === 9 && r.value?.current?.size === mkPng(16, 9).length
+  && Buffer.from(r.value?.current?.data ?? '', 'base64').equals(mkPng(16, 9)) === true,
+  `v=${JSON.stringify({ ...r.value, current: { ...r.value?.current, data: `${(r.value?.current?.data ?? '').length} chars` } })}`);
+r = await post('sc.image', { repo: repoImg, file: 'hero.png' });
+check('sc.image modified file → HEAD 40×30 beside current 80×60',
+  r.ok === true && r.value?.head?.width === 40 && r.value?.head?.height === 30 && r.value?.current?.width === 80 && r.value?.current?.height === 60,
+  `head=${JSON.stringify(r.value?.head && { ...r.value.head, data: undefined })} cur=${JSON.stringify(r.value?.current && { ...r.value.current, data: undefined })}`);
+r = await post('sc.image', { repo: repoImg, file: 'hero.png', untracked: true });
+check('sc.image untracked flag skips the HEAD side', r.ok === true && r.value?.head === null && r.value?.current?.width === 80);
+r = await post('sc.image', { repo: repoImg, file: 'gone.png', deleted: true });
+check('sc.image deleted file → HEAD only', r.ok === true && r.value?.current === null && r.value?.head?.width === 4);
+r = await post('sc.image', { repo: repoImg, file: 'a.txt' });
+check('sc.image rejects non-images (not-image)', r.ok === false && r.error?.code === 'not-image');
+r = await post('sc.image', { repo: repoImg, file: '..\\evil.png' });
+check('sc.image rejects path traversal', r.ok === false && r.error?.code === 'bad-request');
+// Size cap: 1-byte limit → both sides report tooLarge with their real size
+process.env.DSH_TOOLS_SC_IMAGE_MAX_BYTES = '1';
+r = await post('sc.image', { repo: repoImg, file: 'hero.png' });
+delete process.env.DSH_TOOLS_SC_IMAGE_MAX_BYTES;
+check('sc.image over the size cap → tooLarge + size, no data (cap read at call time)',
+  r.ok === true && r.value?.head?.tooLarge === true && r.value?.head?.data === undefined
+  && r.value?.head?.size === mkPng(40, 30).length && r.value?.current?.tooLarge === true && r.value?.current?.data === undefined,
+  `head=${JSON.stringify(r.value?.head && { ...r.value.head, data: undefined })}`);
 
 // --- sc.run / sc.rebaseAbort guards ---
 r = await post('sc.run', { repo: 'relative/path' });
