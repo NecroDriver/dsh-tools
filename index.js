@@ -2855,9 +2855,14 @@ const ST_OUTPUT_SCHEMA = {
     id: { type: 'string', required: true }, name: { type: 'string', required: true }, state: { type: 'string', required: true },
     exitCode: { type: 'json' }, fromLine: { type: 'integer', required: true }, toLine: { type: 'integer', required: true },
     truncated: { type: 'boolean' }, matched: { type: 'boolean' }, timedOut: { type: 'boolean' }, promptSeen: { type: 'boolean' },
-    text: { type: 'string', required: true }, textCol: { type: 'integer', required: true },
+    text: { type: 'string', required: true },
   },
 };
+// v0.12.2: `textCol` used to sit in ST_OUTPUT_SCHEMA, so the registry rejected
+// every shared_terminal_read / _send / _wait result with
+// "invalid output: missing required property value.textCol" (the command had
+// already been dispatched). It belongs to search matches only, and is optional
+// there: stMakeMatch() adds it when the matched line had to be trimmed.
 
 const ST_ID_SCHEMA = {
   type: 'object', additionalProperties: true,
@@ -2868,7 +2873,7 @@ const ST_SEARCH_MATCH_SCHEMA = {
   type: 'object', additionalProperties: true,
   properties: {
     line: { type: 'integer', required: true }, col: { type: 'integer', required: true }, length: { type: 'integer', required: true },
-    text: { type: 'string', required: true },
+    text: { type: 'string', required: true }, textCol: { type: 'integer' },
   },
 };
 const ST_SEARCH_BLOCK_SCHEMA = {

@@ -298,6 +298,65 @@ check('tool render is a text part', Array.isArray(rendered) && rendered[0].type 
 teardown();
 check('teardown leaves shared terminals alive', globalThis.__dshToolsSharedTerminals__.terminals.has('T13') && ptys[ptys.length - 1].terminated === false);
 
+// --- output schema conformance (v0.12.2 regression) ---
+// The registry validates each tool result against the declared output schema
+// and rejects it with "invalid output: missing required property …" — which is
+// what happened to read/send/wait when `textCol` was required in their shared
+// schema. Walk every object/array node the way that check does: a property
+// marked `required: true` must be present, and present values must match
+// their declared type. Runs after the liveness check because the close probe
+// terminates one fake pty.
+const typeOk = (type, value) => (type === 'json' ? true
+  : type === 'string' ? typeof value === 'string'
+    : type === 'integer' ? Number.isInteger(value)
+      : type === 'number' ? typeof value === 'number'
+        : type === 'boolean' ? typeof value === 'boolean'
+          : type === 'array' ? Array.isArray(value)
+            : type === 'object' ? value !== null && typeof value === 'object' && !Array.isArray(value) : true);
+const schemaViolations = (schema, value, path = 'value', out = []) => {
+  if (schema?.type === 'object' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [key, prop] of Object.entries(schema.properties ?? {})) {
+      const here = `${path}.${key}`;
+      if (value[key] === undefined) {
+        if (prop.required === true) out.push(`missing required property ${here}`);
+        continue;
+      }
+      if (value[key] === null) continue;
+      if (!typeOk(prop.type, value[key])) out.push(`wrong type at ${here} (${prop.type})`);
+      schemaViolations(prop, value[key], here, out);
+    }
+  } else if (schema?.type === 'array' && Array.isArray(value)) {
+    value.forEach((item, index) => schemaViolations(schema.items ?? {}, item, `${path}[${index}]`, out));
+  }
+  return out;
+};
+const tool = (name) => registered.find((definition) => definition.name === name);
+const readOut = await tool('shared_terminal_read').execute({ id: 'T13' });
+const waitOut = await tool('shared_terminal_wait').execute({ id: 'T13', until: 'never-appears-xyz', waitMs: 200 });
+const listOut = await tool('shared_terminal_list').execute({});
+const signalOut = await tool('shared_terminal_signal').execute({ id: 'T13', signal: 'SIGINT' });
+let closedOut = null;
+try {
+  const extra = await open.execute({ name: 'tool-closed' });
+  closedOut = { definition: tool('shared_terminal_close'), value: await tool('shared_terminal_close').execute({ id: extra.terminal.id }) };
+} catch { /* at the terminal cap: close is validated by the other shapes */ }
+const violations = [
+  ...schemaViolations(tool('shared_terminal_open').output.schema, opened),
+  ...schemaViolations(tool('shared_terminal_send').output.schema, sent),
+  ...schemaViolations(tool('shared_terminal_read').output.schema, readOut),
+  ...schemaViolations(tool('shared_terminal_wait').output.schema, waitOut),
+  ...schemaViolations(tool('shared_terminal_list').output.schema, listOut),
+  ...schemaViolations(tool('shared_terminal_search').output.schema, found),
+  ...schemaViolations(tool('shared_terminal_search').output.schema, foundAll),
+  ...schemaViolations(tool('shared_terminal_signal').output.schema, signalOut),
+  ...(closedOut ? schemaViolations(closedOut.definition.output.schema, closedOut.value) : []),
+];
+check('every tool output satisfies its declared schema (v0.12.2: read/send/wait must not require textCol)',
+  violations.length === 0, violations.join('; '));
+check('textCol is declared optional on search matches only',
+  JSON.stringify(tool('shared_terminal_search').output.schema).includes('"textCol":{') === true
+  && ['shared_terminal_read', 'shared_terminal_send', 'shared_terminal_wait'].every((name) => !JSON.stringify(tool(name).output.schema).includes('textCol')));
+
 const failed = results.filter((entry) => !entry.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 process.exit(failed.length === 0 ? 0 : 1);

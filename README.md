@@ -26,7 +26,7 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 With HMR enabled the new version goes live without restarting the app: a saved
 `client.js` is remounted in every open window within ~0.5 s (or use 更多 →
 重载插件 to force it). Every release is tagged
-(`v0.12.1`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+(`v0.12.2`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
