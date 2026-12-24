@@ -243,6 +243,31 @@ window.__ModuleLoader__.load({
         usagePartial: '部分会话读取失败，统计可能不完整',
         usageDayNames: '周日,周一,周二,周三,周四,周五,周六',
         usageTodayShort: '今',
+        fModeSwitch: '会话头部「切换模式」按钮（已开始的会话也能换）',
+        modeSwitchTitle: '切换模式',
+        modeSwitchCurrent: '当前',
+        modeSwitchHint: '切换后从下一轮对话开始生效',
+        modeSwitchLoading: '读取模式列表…',
+        modeSwitchRunning: '当前回合运行中，结束后才能切换',
+        modeSwitchBroken: '不可用',
+        modeSwitchEmpty: '没有可切换的模式',
+        modeSwitchListError: '模式列表读取失败',
+        modeSwitchRetry: '重试',
+        modeSwitchDone: '已切换到「{name}」，下一轮生效',
+        modeSwitchSame: '已经是「{name}」了',
+        modeSwitchError: '切换失败',
+        // Shipped-preset copy, mirroring the agent-preset plugin's own
+        // dictionary (namespace settings.agentPreset) as a fallback.
+        presetStandardName: '标准模式',
+        presetStandardDescription: '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+        presetChatName: '聊天模式',
+        presetChatDescription: '接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。',
+        presetPtcName: 'PTC 模式',
+        presetPtcDescription: '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+        presetMinimalName: '极简模式',
+        presetMinimalDescription: 'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+        presetCordisName: '创造模式',
+        presetCordisDescription: '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
       },
       en: {
         more: 'More',
@@ -446,6 +471,29 @@ window.__ModuleLoader__.load({
         scRemoveRoot: 'Remove',
         fUsage: 'Sidebar "Today\'s usage" widget',
         fOpenSidebar: 'Open the right sidebar on new sessions',
+        fModeSwitch: 'Header "Switch mode" button (works on started sessions too)',
+        modeSwitchTitle: 'Switch mode',
+        modeSwitchCurrent: 'Current',
+        modeSwitchHint: 'Applies from the next turn',
+        modeSwitchLoading: 'Loading modes…',
+        modeSwitchRunning: 'A turn is running; switch after it finishes',
+        modeSwitchBroken: 'Unavailable',
+        modeSwitchEmpty: 'No other mode to switch to',
+        modeSwitchListError: 'Failed to load modes',
+        modeSwitchRetry: 'Retry',
+        modeSwitchDone: 'Switched to "{name}" — applies next turn',
+        modeSwitchSame: 'Already on "{name}"',
+        modeSwitchError: 'Switch failed',
+        presetStandardName: 'Standard mode',
+        presetStandardDescription: 'Works with code, files, and information. Suits most tasks, with search, editing, terminal commands and other tools available as needed.',
+        presetChatName: 'Chat mode',
+        presetChatDescription: 'A conversation close to DeepSeek Chat on the web. Searches the web and reads links as needed; does not read or change files or run commands.',
+        presetPtcName: 'PTC mode',
+        presetPtcDescription: 'Includes everything in Standard mode. Better for tasks that call tools in batches, then filter, organize, deduplicate, count or summarize the results.',
+        presetMinimalName: 'Minimal mode',
+        presetMinimalDescription: 'The agent uses a terminal and image reading, with context compaction. Useful for testing and comparing its basic performance.',
+        presetCordisName: 'Creator mode',
+        presetCordisDescription: 'Customize DSH through conversation: have the agent write plugins that add features or UI, or combine tools and prompts into a mode of your own.',
         usageTodayLabel: 'Today',
         usageTitle: 'Today\'s token usage',
         usageInput: 'Input',
@@ -480,6 +528,7 @@ window.__ModuleLoader__.load({
       usage: true,
       openSidebar: true,
       autoSuggest: true,
+      modeSwitch: true,
     };
     const modelOverride = { provider: '', model: '' };
     // apply() installs a hook so flag changes can (un)mount the caption menu.
@@ -841,38 +890,60 @@ window.__ModuleLoader__.load({
       '.dsh-tools-scFootHint{padding:2px 12px 0;font-size:11px;color:var(--dsw-alias-label-secondary);flex:none;}',
       '.dsh-tools-scRootRow{display:flex;align-items:center;gap:8px;padding:2px 0;}',
       '.dsh-tools-scRootPath{flex:1;min-width:0;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left;}',
-      '.dsh-tools-scRootRemove{display:inline-flex;align-items:center;height:22px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:11.5px;cursor:default;flex:none;}',
-      '.dsh-tools-scRootRemove:hover{color:var(--dsw-alias-state-error-primary);border-color:currentColor;}',
-    ].join('\n');
+        '.dsh-tools-scRootRemove{display:inline-flex;align-items:center;height:22px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:11.5px;cursor:default;flex:none;}',
+        '.dsh-tools-scRootRemove:hover{color:var(--dsw-alias-state-error-primary);border-color:currentColor;}',
+      ].join('\n');
 
-    function ensureScStyles() {
-      if (document.getElementById('dsh-tools-sc-styles') !== null) return;
-      const style = document.createElement('style');
-      style.id = 'dsh-tools-sc-styles';
-      style.textContent = SC_CSS;
-      document.head.append(style);
+    // Idempotent style injection that also survives client HMR: when the plugin
+    // is re-applied, the old <style> element is still in the document, so an
+    // "exists → return" guard would keep stale CSS forever. Refresh the text
+    // when it differs instead of bailing out.
+    function upsertStyle(id, css) {
+      let style = document.getElementById(id);
+      if (style === null) {
+        style = document.createElement('style');
+        style.id = id;
+        (document.head ?? document.documentElement).appendChild(style);
+      }
+      if (style.textContent !== css) style.textContent = css;
     }
 
-    // Lightning-in-circle: energy/usage meter for the sidebar footer widget.
-    const USAGE_GLYPH = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>';
+    function ensureScStyles() {
+      upsertStyle('dsh-tools-sc-styles', SC_CSS);
+    }
+
+    // Bolt: energy/usage meter for the sidebar footer widget (drawn inside a
+    // 20px icon box so it sits on the same optical line as neighbouring buttons).
+    const USAGE_GLYPH = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>';
 
     const USAGE_REFRESH_GLYPH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
 
     // Sidebar footer chip (sidebar.footer.action renders its occupants in a
     // horizontal flex row; wide = expanded sidebar, !wide = 56px rail) plus
     // the detail popover it opens (body-level fixed panel).
+    // the detail popover it opens (body-level fixed panel).
+    //
+    // Metrics deliberately mirror the other footer action buttons in that row
+    // (dsh-mneko-footer-btn: 36px tall, 10px padding/radius, 13px/500 label,
+    // 8px gap, 20px icon box, hover wash, trailing status dot) so the row
+    // reads as one family instead of two unrelated widgets.
     const USAGE_CSS = [
-      '.dsh-tools-usageChip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 9px;margin:0 0 4px 8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:default;white-space:nowrap;}',
-      '.dsh-tools-usageChip:hover,.dsh-tools-usageChip:focus-visible{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary);outline:none;}',
+      '.dsh-tools-usageChip{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 10px;border:0;border-radius:10px;background:transparent;color:var(--dsw-alias-label-secondary,#5f6368);font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;position:relative;text-align:left;transition:background-color 140ms ease,color 140ms ease;}',
+      '.dsh-tools-usageChip:hover,.dsh-tools-usageChip:focus-visible{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));color:var(--dsw-alias-label-primary,#1f1f1f);outline:none;}',
       '.dsh-tools-usageChip:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary,#3b82f6);}',
-      '.dsh-tools-usageChipIcon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dsh-tools-usageChip.is-open{background:var(--dsw-alias-interactive-bg-hover,rgba(69,117,180,.1));color:var(--dsw-alias-label-primary,#1f1f1f);}',
+      '.dsh-tools-usageChipIcon{position:relative;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;flex:none;color:inherit;}',
       '.dsh-tools-usageChipIcon.is-error{color:var(--dsw-alias-state-warn-primary,#d29922);}',
-      '.dsh-tools-usageChipLabel{flex:none;color:inherit;}',
-      '.dsh-tools-usageChipValue{font-family:var(--dsh-alias-font-mono,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11.5px;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums;}',
-      '.dsh-tools-usageChipValue.is-empty{color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dsh-tools-usageChipLabel{flex:none;min-width:0;color:inherit;}',
+      '.dsh-tools-usageChipValue{font-family:var(--dsw-alias-font-mono,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:12.5px;font-weight:500;color:var(--dsw-alias-label-primary,#1f1f1f);font-variant-numeric:tabular-nums;}',
+      '.dsh-tools-usageChipValue.is-empty{color:var(--dsw-alias-label-tertiary,#9aa0a6);}',
       '.dsh-tools-usageChipValue.is-error{color:var(--dsw-alias-state-warn-primary,#d29922);}',
-      // rail (collapsed sidebar): icon-only square, centered by the shell
-      '.dsh-tools-usageChip.is-rail{width:32px;height:32px;justify-content:center;padding:0;margin:0 0 4px;}',
+      // trailing status dot, same size/colours as the neighbours' dots
+      '.dsh-tools-usageChipDot{width:6.5px;height:6.5px;border-radius:9999px;background:var(--dsw-alias-label-tertiary,#9aa0a6);flex:none;transition:background-color 180ms ease,box-shadow 180ms ease;}',
+      '.dsh-tools-usageChipDot.is-live{background:var(--dsw-alias-state-success-primary,#34a853);box-shadow:0 0 0 2px color-mix(in srgb,var(--dsw-alias-state-success-primary,#34a853) 24%,transparent);}',
+      '.dsh-tools-usageChipDot.is-error{background:var(--dsw-alias-state-warn-primary,#d29922);}',
+      // rail (collapsed sidebar): icon-only square with the same 36px footprint
+      '.dsh-tools-usageChip.is-rail{width:36px;height:36px;justify-content:center;padding:0;margin:0 auto;}',
       // ---- popover (fixed, body-level) — theme-adaptive data card ----
       '.dsh-tools-usagePop{--u-line:var(--dsw-alias-border-l1,rgba(128,128,128,.24));--u-fill:rgba(128,128,128,.07);--u-fill:color-mix(in srgb,var(--dsw-alias-label-primary,#8f8f96) 7%,transparent);--u-bar:rgba(128,128,128,.32);--u-bar:color-mix(in srgb,var(--dsw-alias-label-primary,#8f8f96) 26%,transparent);--u-in:#0284c7;--u-out:#d97706;--u-cr:var(--dsw-alias-brand-primary,#3b82f6);--u-cw:#7c3aed;position:fixed;z-index:2000;width:280px;padding:16px 16px 12px;border-radius:14px;background:var(--dsw-alias-bg-overlay,#232327);border:1px solid var(--u-line);box-shadow:0 12px 32px rgba(15,17,23,.16),0 2px 6px rgba(15,17,23,.08);font:inherit;font-size:12.5px;color:var(--dsw-alias-label-primary,#f2f2f2);animation:dsh-tools-usageIn 180ms cubic-bezier(.16,1,.3,1);}',
       '@keyframes dsh-tools-usageIn{from{opacity:0;transform:translateY(6px) scale(.98);}to{opacity:1;transform:none;}}',
@@ -931,12 +1002,65 @@ window.__ModuleLoader__.load({
       '@media (prefers-reduced-motion: reduce){.dsh-tools-usageCompSeg,.dsh-tools-usageColBar,.dsh-tools-usageTip{transition:none;}.dsh-tools-usageSkelBar{animation:none;}}',
     ].join('\n');
 
+    // ---- mode switch (header chip + portaled menu) ----
+    //
+    // Occupies conversation.session.header.actions right after the built-in
+    // agent-preset label. The header clips overflow, so the menu portals to
+    // <body> and is positioned from the chip's bounding rect.
+    const MODE_GLYPH = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>';
+    const MODE_CHEVRON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+    const MODE_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+    // The menu mirrors DSH's own dropdown (ui-primitives Menu + the agent-preset
+    // picker's rows): a borderless translucent card with the elevation shadow,
+    // 34px rows at 13px/20px with a 12px/16px caption, and a trailing check as
+    // the only mark of the current row — no fill, no pill.
+    const MODE_CSS = [
+      '.dsh-tools-modeChip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:0;border-radius:var(--dsw-radius-md,6px);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:1;white-space:nowrap;cursor:pointer;transition:background 120ms ease,color 120ms ease;}',
+      '.dsh-tools-modeChip:hover,.dsh-tools-modeChip:focus-visible,.dsh-tools-modeChip[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));color:var(--dsw-alias-label-primary);outline:none;}',
+      '.dsh-tools-modeChip:focus-visible{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary,#3b82f6);}',
+      '.dsh-tools-modeChipIcon{display:inline-flex;flex:none;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));}',
+      '.dsh-tools-modeChip:hover .dsh-tools-modeChipIcon,.dsh-tools-modeChip[aria-expanded="true"] .dsh-tools-modeChipIcon{color:inherit;}',
+      '.dsh-tools-modeChipChevron{display:inline-flex;flex:none;opacity:.7;transition:transform 160ms ease;}',
+      '.dsh-tools-modeChip[aria-expanded="true"] .dsh-tools-modeChipChevron{transform:rotate(180deg);}',
+      '.dsh-tools-modeChip.is-busy .dsh-tools-modeChipIcon{animation:dsh-tools-modeRot 1s linear infinite;}',
+      '@keyframes dsh-tools-modeRot{to{transform:rotate(360deg);}}',
+      // ---- menu (fixed, body-level) ----
+      '.dsh-tools-modeMenu{--m-line:var(--dsw-alias-border-l2,rgba(128,128,128,.28));--dsw-elevation-stroke-color:var(--dsw-alias-border-l1,rgba(128,128,128,.24));position:fixed;z-index:2000;box-sizing:border-box;display:flex;flex-direction:column;gap:0;min-width:224px;max-width:min(288px,calc(100vw - 24px));padding:4px;border:0;border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-overlay,#232327));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,none);backdrop-filter:var(--dsw-menu-backdrop-filter,none);box-shadow:var(--dsw-elevation-prominent,0 12px 32px rgba(15,17,23,.16),0 2px 6px rgba(15,17,23,.08));isolation:isolate;font:inherit;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary,#f2f2f2);animation:dsh-tools-modeIn 80ms ease-out;}',
+      '.dsh-tools-modeMenu *{box-sizing:border-box;}',
+      '@keyframes dsh-tools-modeIn{from{opacity:0;}to{opacity:1;}}',
+      '@media (prefers-reduced-motion: reduce){.dsh-tools-modeMenu,.dsh-tools-modeNotice{animation:none;}.dsh-tools-modeChipChevron,.dsh-tools-modeChip{transition:none;}}',
+      '.dsh-tools-modeOption{display:flex;align-items:center;gap:6px;width:100%;min-height:34px;padding:6px 8px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:inherit;font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer;}',
+      '@media (hover: hover){.dsh-tools-modeOption:hover:not(:disabled),.dsh-tools-modeOption:focus-visible:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));outline:none;}}',
+      '.dsh-tools-modeOption:focus-visible:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));outline:none;}',
+      '.dsh-tools-modeOption:disabled{cursor:default;}',
+      '.dsh-tools-modeOption.is-broken{opacity:.5;}',
+      '.dsh-tools-modeOptionBody{flex:1;min-width:0;max-width:280px;display:flex;flex-direction:column;gap:2px;}',
+      '.dsh-tools-modeOptionName{font-size:13px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-primary,inherit);}',
+      '.dsh-tools-modeOptionDesc{font-size:12px;line-height:16px;color:var(--dsw-alias-label-caption,var(--dsw-alias-label-secondary,#a8a8ad));white-space:normal;}',
+      '.dsh-tools-modeOptionCheck{flex:none;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-primary,inherit);visibility:hidden;}',
+      '.dsh-tools-modeOption.is-current .dsh-tools-modeOptionCheck{visibility:visible;}',
+      '.dsh-tools-modeTag{flex:none;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#78787f);}',
+      '.dsh-tools-modeTag.is-warn{color:var(--dsw-alias-state-warn-primary,#d29922);}',
+      // Footnote row (hairline above), like a Menu heading.
+      '.dsh-tools-modeNote{display:flex;align-items:center;gap:8px;margin-top:3px;padding:6px 8px;border-top:.5px solid var(--m-line);font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#78787f);}',
+      '.dsh-tools-modeNote.is-warn{color:var(--dsw-alias-state-warn-primary,#d29922);}',
+      // A refusal sits above the rows: hairline below, body size for the message.
+      '.dsh-tools-modeNote.is-error{margin:0 0 3px;padding:4px 8px 6px;border-top:0;border-bottom:.5px solid var(--m-line);font-size:12px;line-height:16px;color:var(--dsw-alias-state-error-primary,#ef4444);}',
+      '.dsh-tools-modeState{display:flex;flex-direction:column;gap:2px;padding:6px 8px;color:var(--dsw-alias-label-secondary,#a8a8ad);font-size:13px;line-height:20px;}',
+      '.dsh-tools-modeRetry{align-self:flex-start;height:24px;margin-left:-8px;padding:0 8px;border:0;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px;line-height:20px;cursor:pointer;}',
+      '.dsh-tools-modeRetry:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.14));}',
+      // ---- transient pill under the chip (success / "already on") ----
+      '.dsh-tools-modeNotice{position:fixed;z-index:2000;max-width:320px;padding:5px 10px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-menu-surface-fill,var(--dsw-alias-bg-overlay,#232327));box-shadow:var(--dsw-elevation-prominent,0 8px 24px rgba(15,17,23,.18));font-size:12px;line-height:16px;color:var(--dsw-alias-label-primary,#f2f2f2);animation:dsh-tools-modeIn 80ms ease-out;pointer-events:none;}',
+      '.dsh-tools-modeNotice.is-ok{color:var(--dsw-alias-state-success-primary,#16a34a);}',
+      '.dsh-tools-modeNotice.is-error{color:var(--dsw-alias-state-error-primary,#ef4444);}',
+    ].join('\n');
+
+    function ensureModeStyles() {
+      upsertStyle('dsh-tools-mode-styles', MODE_CSS);
+    }
+
     function ensureUsageStyles() {
-      if (document.getElementById('dsh-tools-usage-styles') !== null) return;
-      const style = document.createElement('style');
-      style.id = 'dsh-tools-usage-styles';
-      style.textContent = USAGE_CSS;
-      document.head.append(style);
+      upsertStyle('dsh-tools-usage-styles', USAGE_CSS);
     }
 
     // ---- usage popover (plain DOM, body-level, anchored to the chip) ----
@@ -1278,11 +1402,7 @@ window.__ModuleLoader__.load({
     };
 
     function ensureGenStyles() {
-      if (document.getElementById('dsh-tools-gen-styles') !== null) return;
-      const style = document.createElement('style');
-      style.id = 'dsh-tools-gen-styles';
-      style.textContent = GEN_CSS;
-      document.head.append(style);
+      upsertStyle('dsh-tools-gen-styles', GEN_CSS);
     }
 
     // The chat flow renders one [data-chat-flow-kind] row per node; assistant
@@ -1811,9 +1931,11 @@ window.__ModuleLoader__.load({
         // ---- locale: prefer the Client locale service; fall back to <html lang> ----
         let lang = detectLang();
         let translate = null;
+        let localeService = null;
         try {
           const locale = ctx.get('locale');
           if (locale && typeof locale.register === 'function' && typeof locale.bind === 'function') {
+            localeService = locale;
             locale.register('dsh-tools', 'zh', DICTS.zh);
             locale.register('dsh-tools', 'en', DICTS.en);
             const bound = locale.bind('dsh-tools');
@@ -1830,6 +1952,45 @@ window.__ModuleLoader__.load({
           const dict = DICTS[lang] ?? DICTS.en;
           return dict[key] ?? DICTS.en[key] ?? key;
         };
+
+        // Shipped presets (standard/chat/ptc/minimal/cordis) publish no `name`
+        // in the roster; the official surfaces resolve their copy through the
+        // agent-preset plugin's dictionary (namespace `settings.agentPreset`),
+        // the same fold as dsh-agent-preset-registry/display. Prefer that so the
+        // mode menu always matches the header label in the active locale, and
+        // fall back to the mirrored copy in DICTS. User-authored presets keep
+        // their own metadata untranslated.
+        const BUILT_IN_PRESET_KEYS = {
+          standard: ['presetStandardName', 'presetStandardDescription'],
+          chat: ['presetChatName', 'presetChatDescription'],
+          ptc: ['presetPtcName', 'presetPtcDescription'],
+          minimal: ['presetMinimalName', 'presetMinimalDescription'],
+          cordis: ['presetCordisName', 'presetCordisDescription'],
+        };
+        let presetTranslate = null;
+        try {
+          const boundPreset = localeService?.bind?.('settings.agentPreset');
+          if (typeof boundPreset === 'function') presetTranslate = boundPreset;
+        } catch { /* fall back to DICTS */ }
+        const presetT = (key) => {
+          if (presetTranslate !== null) {
+            try {
+              const value = presetTranslate(key);
+              if (typeof value === 'string' && value !== '' && value !== key) return value;
+            } catch { /* fall through */ }
+          }
+          const dict = DICTS[lang] ?? DICTS.en;
+          return dict[key] ?? DICTS.en[key] ?? key;
+        };
+        const presetDisplayText = (preset) => {
+          const keys = preset?.name === undefined ? BUILT_IN_PRESET_KEYS[preset?.id] : undefined;
+          if (keys !== undefined) return { name: presetT(keys[0]), description: presetT(keys[1]) };
+          return {
+            name: preset?.name ?? preset?.id ?? '',
+            ...(preset?.description === undefined ? {} : { description: preset.description }),
+          };
+        };
+        const presetNameOf = (id) => presetDisplayText({ id }).name;
 
         const call = (method, payload) =>
           ctx.connection.rpc.call('/api', 'dsh-tools', { method, payload });
@@ -2454,6 +2615,7 @@ window.__ModuleLoader__.load({
             ['st', 'fSt'],
             ['usage', 'fUsage'],
             ['openSidebar', 'fOpenSidebar'],
+            ['modeSwitch', 'fModeSwitch'],
             ['phrases', 'fPhrases'],
           ];
 
@@ -2733,10 +2895,8 @@ window.__ModuleLoader__.load({
         const ST_REREAD_LINES = 40;
 
         function ensureStStyles() {
-          if (typeof document === 'undefined' || document.getElementById('dsh-tools-st-styles')) return;
-          const style = document.createElement('style');
-          style.id = 'dsh-tools-st-styles';
-          style.textContent = [
+          if (typeof document === 'undefined') return;
+          upsertStyle('dsh-tools-st-styles', [
             // Tokens: DSH semantic aliases with iOS-like fallbacks, so the
             // panel follows the app's light/dark theme instead of hard-coding.
             '.dsh-tools-st{--st-bg:var(--dsw-alias-bg-base,#f2f2f7);--st-surface:var(--dsw-alias-bg-layer-1,#fff);--st-surface2:var(--dsw-alias-bg-layer-2,#f2f2f7);--st-label:var(--dsw-alias-label-primary,#1c1c1e);--st-label2:var(--dsw-alias-label-secondary,#636366);--st-label3:var(--dsw-alias-label-tertiary,#8e8e93);--st-sep:var(--dsw-alias-border-l1,rgba(60,60,67,.18));--st-fill:var(--dsw-alias-interactive-bg-hover,rgba(118,118,128,.12));--st-accent:#007aff;--st-ok:#34c759;--st-err:#ff3b30;--st-mono:var(--dsw-alias-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);position:relative;display:flex;flex-direction:column;height:100%;min-height:0;background:var(--st-bg);color:var(--st-label);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;}',
@@ -2876,8 +3036,7 @@ window.__ModuleLoader__.load({
             '.dsh-tools-stKiosk .dsh-tools-stSend{width:36px;height:36px;}',
             '.dsh-tools-stKiosk .dsh-tools-stPre{font-size:13px;}',
             '.dsh-tools-stHidden{display:none!important;}',
-          ].join('\n');
-          (document.head ?? document.documentElement).appendChild(style);
+          ].join('\n'));
         }
 
         // The host theme's `--dsw-alias-*` variables are optional. A token whose
@@ -5289,12 +5448,20 @@ window.__ModuleLoader__.load({
             const className = wide
               ? 'dsh-tools-usageChip'
               : 'dsh-tools-usageChip is-rail';
+            const openClass = expanded ? ' is-open' : '';
+            // Trailing dot (wide mode only), same visual language as the other
+            // footer buttons: green = usage today, amber = fetch failed.
+            const dotClass = state.status === 'error' && state.data === null
+              ? 'dsh-tools-usageChipDot is-error'
+              : (today?.total ?? 0) > 0
+                ? 'dsh-tools-usageChipDot is-live'
+                : 'dsh-tools-usageChipDot';
             return React.createElement(
               'button',
               {
                 type: 'button',
                 ref: rootRef,
-                className,
+                className: className + openClass,
                 title: titleText,
                 'aria-label': titleText,
                 'aria-haspopup': 'dialog',
@@ -5305,6 +5472,7 @@ window.__ModuleLoader__.load({
               React.createElement('span', { className: iconClass, dangerouslySetInnerHTML: { __html: USAGE_GLYPH } }),
               wide ? React.createElement('span', { className: 'dsh-tools-usageChipLabel' }, t('usageTodayLabel')) : null,
               wide ? React.createElement('span', { className: valueClass }, valueText) : null,
+              wide ? React.createElement('span', { className: dotClass }) : null,
             );
           };
 
@@ -5334,6 +5502,361 @@ window.__ModuleLoader__.load({
           return effectBody();
         };
 
+        // ---- v0.13.0: mode switch (header chip + portaled menu) ----
+        //
+        // DSH locks a Session's agent preset once a turn has started under it:
+        // the built-in picker then answers `agent-preset/locked` and the header
+        // label is read-only. The Host's mode.switch recomposes the live Agent
+        // between turns instead (see index.js), so this chip appears exactly
+        // where the built-in one gives up: on started Sessions. Unstarted ones
+        // keep the composer's own preset chip, so the chip hides there.
+        //
+        // Slot: conversation.session.header.actions (list, ascending order; the
+        // built-in label sits at -10, so -9 puts the chip right after it). The
+        // header clips overflow, so the menu portals to <body> and is placed
+        // from the chip's bounding rect. ctx.slots.inject() waits for cold-boot
+        // slot declarations, the same pattern the usage widget uses.
+        const registerModeSwitch = () => {
+          ensureModeStyles();
+          const modeCall = (method, payload) => call(method, payload);
+          const fmt = (key, name) => String(t(key)).replace('{name}', String(name));
+
+          const fetchRoster = async (sessionId) => {
+            const result = await modeCall('mode.list', { sessionId });
+            if (result?.ok !== true) {
+              return {
+                ok: false,
+                code: typeof result?.error?.code === 'string' ? result.error.code : 'error',
+                message: typeof result?.error?.message === 'string' ? result.error.message : '',
+              };
+            }
+            const value = result.value ?? {};
+            return {
+              ok: true,
+              current: typeof value.current === 'string' ? value.current : null,
+              running: value.running === true,
+              presets: Array.isArray(value.presets) ? value.presets : [],
+            };
+          };
+
+          const rectOf = (node) => {
+            if (node === null || typeof node?.getBoundingClientRect !== 'function') return null;
+            const rect = node.getBoundingClientRect();
+            if (!Number.isFinite(rect.top) || !Number.isFinite(rect.left)) return null;
+            return { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
+          };
+
+          // Fixed-position anchor for the portaled menu / notice pill: measured
+          // while active and re-measured on resize + scroll (capture) so it
+          // keeps tracking the chip.
+          const useAnchoredRect = (anchorRef, active) => {
+            const [rect, setRect] = React.useState(null);
+            React.useEffect(() => {
+              if (active !== true) {
+                setRect(null);
+                return undefined;
+              }
+              const measure = () => setRect(rectOf(anchorRef.current));
+              measure();
+              window.addEventListener('resize', measure, true);
+              window.addEventListener('scroll', measure, true);
+              return () => {
+                window.removeEventListener('resize', measure, true);
+                window.removeEventListener('scroll', measure, true);
+              };
+            }, [active]);
+            return rect;
+          };
+
+          // Below the chip, clamped into the viewport; flips above when the
+          // chip sits near the bottom edge.
+          const place = (rect, width, belowGap) => {
+            const margin = 8;
+            const left = Math.max(margin, Math.min(Math.round(rect.left), window.innerWidth - width - margin));
+            const below = Math.round(rect.bottom) + belowGap;
+            const estimated = 280;
+            const top = below + estimated <= window.innerHeight || rect.top < window.innerHeight / 2
+              ? below
+              : Math.max(margin, Math.round(rect.top) - belowGap - estimated);
+            return { left, top };
+          };
+
+          const ModeMenu = ({ rect, roster, busy, error, onPick, onRetry, onClose }) => {
+            React.useEffect(() => {
+              const onKey = (event) => {
+                if (event.key !== 'Escape') return;
+                event.stopPropagation();
+                onClose();
+              };
+              const onPointer = (event) => {
+                const target = event.target;
+                if (typeof target?.closest === 'function'
+                  && target.closest('.dsh-tools-modeMenu, .dsh-tools-modeChip') !== null) return;
+                onClose();
+              };
+              window.addEventListener('keydown', onKey, true);
+              window.addEventListener('pointerdown', onPointer, true);
+              return () => {
+                window.removeEventListener('keydown', onKey, true);
+                window.removeEventListener('pointerdown', onPointer, true);
+              };
+            }, [onClose]);
+
+            if (rect === null) return null;
+            // Card width = the native picker's 280px row plus its 4px padding.
+            const width = 288;
+            const pos = place(rect, width, 4);
+            const presets = roster?.ok ? roster.presets : [];
+            const current = roster?.ok ? roster.current : null;
+            const running = roster?.ok && roster.running === true;
+
+            const rows = presets.map((preset) => {
+              const isCurrent = preset.id === current;
+              const broken = typeof preset.broken === 'string' && preset.broken !== '';
+              const disabled = isCurrent || broken || busy;
+              const text = presetDisplayText(preset);
+              return React.createElement(
+                'button',
+                {
+                  key: preset.id,
+                  type: 'button',
+                  className: `dsh-tools-modeOption${isCurrent ? ' is-current' : ''}${broken ? ' is-broken' : ''}`,
+                  role: 'option',
+                  'aria-selected': isCurrent ? 'true' : 'false',
+                  disabled,
+                  title: broken ? preset.broken : (text.description ?? text.name),
+                  onClick: () => { if (disabled) return; onPick(preset); },
+                },
+                React.createElement('span', { className: 'dsh-tools-modeOptionBody' },
+                  React.createElement('span', { className: 'dsh-tools-modeOptionName' }, text.name),
+                  text.description
+                    ? React.createElement('span', { className: 'dsh-tools-modeOptionDesc' }, text.description)
+                    : null),
+                broken ? React.createElement('span', { className: 'dsh-tools-modeTag is-warn' }, t('modeSwitchBroken')) : null,
+                // Trailing check, the one mark of the current row.
+                React.createElement('span', { className: 'dsh-tools-modeOptionCheck', dangerouslySetInnerHTML: { __html: MODE_CHECK } }),
+              );
+            });
+
+            let stateNode = null;
+            if (error !== '') {
+              stateNode = React.createElement(
+                'div',
+                { className: 'dsh-tools-modeNote is-error', role: 'alert' },
+                React.createElement('span', { style: { flex: '1', minWidth: '0' } }, error),
+                onRetry ? React.createElement('button', { type: 'button', className: 'dsh-tools-modeRetry', onClick: onRetry }, t('modeSwitchRetry')) : null,
+              );
+            } else if (roster === null) {
+              stateNode = React.createElement('div', { className: 'dsh-tools-modeState' }, t('modeSwitchLoading'));
+            } else if (!roster.ok) {
+              stateNode = React.createElement(
+                'div',
+                { className: 'dsh-tools-modeState' },
+                React.createElement('span', null, t('modeSwitchListError')),
+                onRetry ? React.createElement('button', { type: 'button', className: 'dsh-tools-modeRetry', onClick: onRetry }, t('modeSwitchRetry')) : null,
+              );
+            } else if (presets.length === 0) {
+              stateNode = React.createElement('div', { className: 'dsh-tools-modeState' }, t('modeSwitchEmpty'));
+            }
+
+            const note = running
+              ? React.createElement('div', { className: 'dsh-tools-modeNote is-warn' }, t('modeSwitchRunning'))
+              : React.createElement('div', { className: 'dsh-tools-modeNote' }, t('modeSwitchHint'));
+            const menu = React.createElement(
+              'div',
+              {
+                className: 'dsh-tools-modeMenu',
+                role: 'listbox',
+                'aria-label': t('modeSwitchTitle'),
+                style: { left: `${pos.left}px`, top: `${pos.top}px`, width: `${width}px` },
+              },
+              stateNode,
+              rows.length > 0 ? React.createElement('div', { role: 'presentation' }, rows) : null,
+              error === '' && roster?.ok && presets.length > 0 ? note : null,
+            );
+            try {
+              if (scCreatePortal !== null && typeof document !== 'undefined' && document.body !== null) {
+                return scCreatePortal(menu, document.body);
+              }
+            } catch { /* fall through: render in place */ }
+            return menu;
+          };
+
+          const ModeChip = ({ sessionId, useSession, useSessions }) => {
+            const anchorRef = React.useRef(null);
+            const [open, setOpen] = React.useState(false);
+            const [roster, setRoster] = React.useState(null); // null = not loaded yet
+            const [error, setError] = React.useState('');
+            const [busy, setBusy] = React.useState(false);
+            const [notice, setNotice] = React.useState(null); // { kind, text }
+            const liveRef = React.useRef(sessionId);
+            liveRef.current = sessionId;
+
+            // Only where the built-in picker is locked: a started Session
+            // (agentPresetSelectable === false) that is not blank. The string
+            // is the projected preset (fallback label for the current mode).
+            const projected = typeof useSessions === 'function'
+              ? useSessions((state) => {
+                const values = state?.byId?.[sessionId]?.projectionValues;
+                if (values?.sessionListMetadata?.blank === true) return null;
+                if (values?.agentPresetSelectable === true) return null;
+                return typeof values?.agentPreset === 'string' ? values.agentPreset : '';
+              })
+              : null;
+            const running = typeof useSession === 'function'
+              ? useSession((session) => session?.running === true)
+              : false;
+            const menuRect = useAnchoredRect(anchorRef, open);
+            const noticeRect = useAnchoredRect(anchorRef, notice !== null);
+
+            const load = async () => {
+              const id = liveRef.current;
+              if (typeof id !== 'string' || id === '') return;
+              const next = await fetchRoster(id);
+              if (liveRef.current !== id) return; // the Session changed meanwhile
+              setRoster(next);
+            };
+
+            // Load once per Session so the chip can decide whether it has
+            // anything to offer; the menu refreshes on open and after a switch.
+            React.useEffect(() => { load(); }, [sessionId]);
+            React.useEffect(() => { if (roster !== null) load(); }, [projected]);
+            React.useEffect(() => () => setOpen(false), [sessionId]);
+            React.useEffect(() => {
+              if (notice === null) return undefined;
+              const timer = window.setTimeout(() => setNotice(null), 2600);
+              return () => window.clearTimeout(timer);
+            }, [notice]);
+
+            if (featureFlags.modeSwitch !== true) return null;
+            if (typeof sessionId !== 'string' || sessionId === '' || projected === null) return null;
+            if (roster !== null && !roster.ok && roster.code === 'session-not-live') return null;
+            if (roster?.ok) {
+              const others = roster.presets.filter((preset) => preset.id !== roster.current);
+              if (others.length === 0) return null;
+            }
+
+            const currentRow = roster?.ok ? roster.presets.find((preset) => preset.id === roster.current) : undefined;
+            const currentName = currentRow !== undefined ? presetDisplayText(currentRow).name : presetNameOf(projected || '');
+            const title = `${t('modeSwitchTitle')} · ${t('modeSwitchCurrent')}：${currentName}`;
+
+            const toggle = () => {
+              if (busy) return;
+              setOpen((value) => {
+                const next = !value;
+                if (next) {
+                  setError('');
+                  load();
+                }
+                return next;
+              });
+            };
+
+            const pick = async (preset) => {
+              if (busy) return;
+              setBusy(true);
+              setError('');
+              const id = liveRef.current;
+              const name = presetDisplayText(preset).name;
+              try {
+                const result = await modeCall('mode.switch', { sessionId: id, agentPreset: preset.id });
+                if (liveRef.current !== id) return;
+                if (result?.ok === true) {
+                  const value = result.value ?? {};
+                  setOpen(false);
+                  setRoster((prev) => (prev?.ok ? { ...prev, current: value.to ?? prev.current } : prev));
+                  setNotice({
+                    kind: 'ok',
+                    text: value.changed === false ? fmt('modeSwitchSame', name) : fmt('modeSwitchDone', name),
+                  });
+                  load();
+                } else {
+                  const code = typeof result?.error?.code === 'string' ? result.error.code : 'error';
+                  const message = typeof result?.error?.message === 'string' ? result.error.message : '';
+                  if (code === 'turn-running') {
+                    setRoster((prev) => (prev?.ok ? { ...prev, running: true } : prev));
+                  }
+                  setError(message !== '' ? message : `${t('modeSwitchError')}（${code}）`);
+                }
+              } catch (caught) {
+                setError(`${t('modeSwitchError')}：${String(caught?.message ?? caught)}`);
+              } finally {
+                setBusy(false);
+              }
+            };
+
+            const chip = React.createElement(
+              'button',
+              {
+                type: 'button',
+                ref: anchorRef,
+                className: `dsh-tools-modeChip${busy ? ' is-busy' : ''}`,
+                title,
+                'aria-label': title,
+                'aria-haspopup': 'listbox',
+                'aria-expanded': open ? 'true' : 'false',
+                disabled: busy,
+                onClick: toggle,
+              },
+              React.createElement('span', { className: 'dsh-tools-modeChipIcon', dangerouslySetInnerHTML: { __html: MODE_GLYPH } }),
+              React.createElement('span', null, t('modeSwitchTitle')),
+              React.createElement('span', { className: 'dsh-tools-modeChipChevron', dangerouslySetInnerHTML: { __html: MODE_CHEVRON } }),
+            );
+
+            let noticeNode = null;
+            if (notice !== null && noticeRect !== null) {
+              const pos = place(noticeRect, 260, 4);
+              const pill = React.createElement(
+                'div',
+                {
+                  className: `dsh-tools-modeNotice is-${notice.kind}`,
+                  role: 'status',
+                  style: { left: `${pos.left}px`, top: `${Math.round(noticeRect.bottom) + 4}px` },
+                },
+                notice.text,
+              );
+              try {
+                if (scCreatePortal !== null && typeof document !== 'undefined' && document.body !== null) {
+                  noticeNode = scCreatePortal(pill, document.body);
+                } else {
+                  noticeNode = pill;
+                }
+              } catch {
+                noticeNode = pill;
+              }
+            }
+
+            return React.createElement(
+              React.Fragment,
+              null,
+              chip,
+              open ? React.createElement(ModeMenu, {
+                rect: menuRect, roster, busy, error,
+                onPick: pick,
+                onRetry: () => { setError(''); load(); },
+                onClose: () => setOpen(false),
+              }) : null,
+              noticeNode,
+            );
+          };
+
+          const effectBody = () => ctx.slots.inject('conversation.session.header.actions', () => {
+            const unregister = ctx.slots.register(
+              { name: 'conversation.session.header.actions', id: 'dsh-tools-mode-switch', order: -9, label: () => t('modeSwitchTitle') },
+              (props) => React.createElement(ModeChip, props),
+            );
+            beacon('mode-reg-ok');
+            return () => {
+              try { unregister(); } catch { /* already gone */ }
+            };
+          });
+          if (typeof ctx.effect === 'function') {
+            return ctx.effect(effectBody, 'dsh-tools: mode switch');
+          }
+          return effectBody();
+        };
+
+        // ---- state ----
         // ---- state ----
         let menuHost = null;        // the [data-windows-menu] element we mounted into
         let styleEl = null;
@@ -5682,6 +6205,14 @@ window.__ModuleLoader__.load({
           keep(registerHistoryNavigation());
         } catch (error) {
           console.warn('[dsh-tools] input history unavailable:', error);
+        }
+
+        // v0.13.0: mode switch chip in the Session header (started Sessions).
+        try {
+          keep(registerModeSwitch());
+        } catch (error) {
+          beacon('mode-reg-throw', { message: String(error?.message ?? error) });
+          console.warn('[dsh-tools] mode switch unavailable:', error);
         }
 
         return () => {

@@ -38,7 +38,7 @@ export const inject = ['webServer', 'connection'];
 
 // Single source of truth for the running generation; dev.ping reports it so the
 // Client can confirm a hot reload actually swapped this module.
-const MODULE_VERSION = 'v0.12.0';
+const MODULE_VERSION = 'v0.13.5';
 
 const RPC_KEY = 'dsh-tools';
 const HELPER_PATH = join(tmpdir(), 'dsh-tools-restart.ps1');
@@ -346,6 +346,8 @@ const METHODS = {
   'settings.get': async () => ({ ok: true, value: { settings: getSettings() } }),
   'settings.set': handleSettingsSet,
   'models.list': handleModelsList,
+  'mode.list': handleModeList,
+  'mode.switch': handleModeSwitch,
   'sc.repos': handleScRepos,
   'sc.status': handleScStatus,
   'sc.diff': handleScDiff,
@@ -388,7 +390,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   // the composer shows as grey ghost text (Tab accepts it).
   // st: the 共享终端 sidebar tab / popup window (shared_terminal_* tools are
   // registered regardless; the switch only hides the UI).
-  features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true, usage: true, openSidebar: true, autoSuggest: true, st: true },
+  features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true, usage: true, openSidebar: true, autoSuggest: true, st: true, modeSwitch: true },
   model: { provider: '', model: '' },   // '' = follow the app's default model
   sc: { roots: [] },                    // extra source-control scan roots (absolute dirs)
   phrases: [],                          // quick phrases floating above the composer (max 5)
@@ -584,6 +586,165 @@ async function handleModelsList() {
       override: settings.model,
     },
   };
+}
+
+// ---- mode.list / mode.switch: change an existing Session's agent preset ----
+//
+// DSH fixes a Session's preset once a turn has started under it
+// (agentPresetSelectable === 'started'): the built-in picker then refuses with
+// `agent-preset/locked` and the header label is read-only. The registry's
+// recompose() carries no such check — it rebinds a live Agent to another
+// preset composition (mount + tools/change) — so a switch between turns is a
+// recompose followed by the same `agent-preset/selected` event the built-in
+// path records. The new composition applies from the NEXT turn; the log keeps
+// the change so the header label updates and reloads honour it.
+//
+// Guard rails (mirrors the registry's select()): the Session needs a live
+// Agent (it is open in this GUI) and no turn may be running; unknown or
+// broken ids surface as the registry's own diagnostics. Switches are
+// serialized per Session so two rapid clicks cannot interleave mounts.
+let agentsService = null;
+let agentPresetsService = null;
+const modeSwitches = new Map();   // sessionId -> Promise tail
+
+function modeServicesUnavailable() {
+  return failure('presets-unavailable', 'The agents / agentPresets services are not available in this Host; mode switching needs both.');
+}
+
+function modeServicesReady() {
+  return agentsService !== null && typeof agentsService.get === 'function'
+    && agentPresetsService !== null && typeof agentPresetsService.list === 'function';
+}
+
+/** Resolve the live Agent a mode payload addresses; `{ error }` on failure. */
+function liveAgentOf(payload) {
+  const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : '';
+  if (sessionId === '') return { error: failure('bad-request', 'mode.* needs a sessionId.') };
+  const agent = agentsService.get(sessionId);
+  if (agent === undefined || agent === null || !agent?.session) {
+    return { error: failure('session-not-live', `No live Agent for session ${sessionId}; open it in the GUI first.`, { sessionId }) };
+  }
+  return { agent, sessionId };
+}
+
+// Registry rows for the shipped presets (standard/chat/ptc/minimal/cordis)
+// carry no `name`/`description`: their copy lives in the locale dictionary,
+// and the client resolves it by id (the registry's own display fold keys on
+// `name === undefined`). Keep those fields absent instead of substituting the
+// id, or the client would take a shipped preset for a user-authored one.
+function presetView(row) {
+  const name = typeof row?.name === 'string' && row.name !== '' ? row.name : undefined;
+  const description = typeof row?.description === 'string' && row.description !== '' ? row.description : undefined;
+  return {
+    id: String(row?.id ?? ''),
+    ...(name === undefined ? {} : { name }),
+    ...(description === undefined ? {} : { description }),
+    broken: typeof row?.broken === 'string' ? row.broken : '',
+  };
+}
+
+// composedPreset(ctx) / presetForSession(session) answer a preset id string
+// (registry src/index.ts:360, :115); accept a handle shape too, just in case.
+function presetIdOf(value) {
+  if (typeof value === 'string') return value === '' ? null : value;
+  return typeof value?.id === 'string' && value.id !== '' ? value.id : null;
+}
+
+function recordedPresetOf(agent) {
+  try {
+    return presetIdOf(agentPresetsService.presetForSession(agent.session));
+  } catch {
+    return null;
+  }
+}
+
+function composedPresetOf(agent) {
+  try {
+    return presetIdOf(agentPresetsService.composedPreset(agent.ctx));
+  } catch {
+    return null;
+  }
+}
+
+function turnRunningOf(agent) {
+  try {
+    return agentsService.turnBoundaryOf(agent.session)?.openTurnStartSeq != null;
+  } catch {
+    return false;
+  }
+}
+
+async function handleModeList(payload) {
+  if (!modeServicesReady()) return modeServicesUnavailable();
+  const live = liveAgentOf(payload);
+  if (live.error !== undefined) return live.error;
+  const { agent, sessionId } = live;
+  let rows = [];
+  try {
+    rows = await agentPresetsService.list();
+  } catch (error) {
+    return failure('presets-call', `list failed: ${String(error?.message ?? error)}`);
+  }
+  const composed = composedPresetOf(agent);
+  const recorded = recordedPresetOf(agent);
+  return {
+    ok: true,
+    value: {
+      sessionId,
+      current: composed ?? recorded,
+      composed,
+      recorded,
+      running: turnRunningOf(agent),
+      presets: (Array.isArray(rows) ? rows : []).map(presetView),
+    },
+  };
+}
+
+async function handleModeSwitch(payload) {
+  if (!modeServicesReady() || typeof agentPresetsService.recompose !== 'function') return modeServicesUnavailable();
+  const live = liveAgentOf(payload);
+  if (live.error !== undefined) return live.error;
+  const { agent, sessionId } = live;
+  const wanted = typeof payload?.agentPreset === 'string' ? payload.agentPreset.trim() : '';
+  if (wanted === '') return failure('bad-request', 'mode.switch needs agentPreset.');
+  // Serialize per Session (the registry does the same inside select()).
+  const prior = modeSwitches.get(sessionId) ?? Promise.resolve();
+  const turn = prior.then(async () => {
+    if (turnRunningOf(agent)) {
+      return failure('turn-running', 'A turn is running; the mode applies from the next turn, so wait for this one to finish.', { sessionId });
+    }
+    const from = composedPresetOf(agent) ?? recordedPresetOf(agent);
+    if (from === wanted) return { ok: true, value: { sessionId, from, to: wanted, changed: false } };
+    let preset;
+    try {
+      preset = await agentPresetsService.recompose(agent.ctx, wanted);
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : '';
+      const details = isRecord(error?.details) ? error.details : {};
+      if (code === 'agent-preset/not-found') {
+        const available = Array.isArray(details.available) ? details.available.map(String) : [];
+        return failure('preset-not-found', `Unknown mode: ${wanted}`, { sessionId, agentPreset: wanted, available });
+      }
+      if (code === 'agent-preset/invalid') {
+        return failure('preset-broken', String(details.reason ?? error?.message ?? 'The mode is broken.'), { sessionId, agentPreset: wanted });
+      }
+      return failure('preset-switch', `recompose failed: ${String(error?.message ?? error)}`, { sessionId, agentPreset: wanted, code });
+    }
+    const to = String(preset?.id ?? wanted);
+    try {
+      agent.session.append('agent-preset/selected', { agentPreset: to });
+    } catch (error) {
+      // The composition is live for this run but the log did not record it:
+      // say so instead of pretending the switch failed.
+      return failure('preset-record', `Switched but the log did not record it: ${String(error?.message ?? error)}`, { sessionId, from, to });
+    }
+    return { ok: true, value: { sessionId, from, to, changed: true } };
+  });
+  const guard = turn.catch(() => undefined);
+  modeSwitches.set(sessionId, guard);
+  try { return await turn; } finally {
+    if (modeSwitches.get(sessionId) === guard) modeSwitches.delete(sessionId);
+  }
 }
 
 // ---- suggest / optimize: two assistants over one shared LLM pipeline ----
@@ -3774,6 +3935,10 @@ export function apply(ctx) {
   // them. Pending forever is fine — suggest degrades to a clear error.
   const stopLlm = captureService(ctx, 'llm', (service) => { llmService = service; }, () => { llmService = null; }, log);
   const stopSelector = captureService(ctx, 'agentDefaultModel', (service) => { modelSelector = service; }, () => { modelSelector = null; }, log);
+  // v0.13.0: mode switching reads the live Agent registry (lookup + turn
+  // boundary) and the agent-preset registry (roster + recompose).
+  const stopAgents = captureService(ctx, 'agents', (service) => { agentsService = service; }, () => { agentsService = null; }, log);
+  const stopAgentPresets = captureService(ctx, 'agentPresets', (service) => { agentPresetsService = service; }, () => { agentPresetsService = null; }, log);
   const stopRegistry = captureService(ctx, 'workspaceRegistry', (service) => { workspaceRegistryService = service; }, () => { workspaceRegistryService = null; }, log);
   const stopHmr = captureService(ctx, 'hmr', (service) => { hmrService = service; }, () => { hmrService = null; }, log);
   const stopSessionQuery = captureService(ctx, 'sessionQuery', (service) => {
@@ -3805,7 +3970,7 @@ export function apply(ctx) {
   // still answered by the v0.6.0 fiber across three "hot" updates). Register
   // the real hook when present; keep the return value for bare test stubs.
   let tornDown = false;
-  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopTools, stopSkills, stopSubprocess, stopClientModules, stopFetch, stopRoute];
+  const stops = [stopSessionEvents, stopSessionQuery, stopHmr, stopRegistry, stopSelector, stopLlm, stopAgents, stopAgentPresets, stopTools, stopSkills, stopSubprocess, stopClientModules, stopFetch, stopRoute];
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;

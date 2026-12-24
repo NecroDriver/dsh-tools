@@ -191,6 +191,7 @@ check('settings.get → defaults with all features on (incl. openSidebar)',
   envelopeGuard(res.payload) && message.result?.ok === true
   && message.result?.value?.settings?.features?.moreMenu === true
   && message.result?.value?.settings?.features?.openSidebar === true
+  && message.result?.value?.settings?.features?.modeSwitch === true
   && message.result?.value?.settings?.model?.provider === '');
 res = await post({ headers: baseHeaders, body: envelope('settings.set', { features: { generate: false, history: false, openSidebar: false }, model: { provider: 'fast', model: 'm-mini' } }) });
 message = JSON.parse(res.payload);
@@ -274,6 +275,121 @@ check('models.list → providers with normalized models + default selection',
   && catalog?.providers?.[1]?.models?.[0]?.id === 'mini-fast'
   && catalog?.defaultSelection?.provider === 'deepseek'
   && catalog?.override?.provider === 'fast');
+
+// --- v0.13.0 mode.list / mode.switch: recompose a STARTED Session's agent
+// preset between turns (the built-in select() refuses those with
+// agent-preset/locked). Stub the two services the way captureService does.
+res = await post({ headers: baseHeaders, body: envelope('mode.list', { sessionId: 'sess-1' }) });
+message = JSON.parse(res.payload);
+check('mode.list without agents/agentPresets services → ok:false presets-unavailable',
+  envelopeGuard(res.payload) && message.result?.ok === false
+  && message.result?.error?.code === 'presets-unavailable');
+const presetRows = [
+  { id: 'standard', order: 1 }, // shipped presets publish no name/description (registry rows)
+  { id: 'creative', name: '创造模式', description: 'Bold ideas first', order: 2 },
+  { id: 'broken-one', name: 'Broken', description: 'Fails validation', order: 3, broken: 'Tool "x" is not available' },
+];
+const appended = [];
+const recomposeCalls = [];
+let turnBoundary = { openTurnStartSeq: null };
+let composed = 'standard'; // registry: composedPreset(ctx) → preset id string
+let recorded = 'standard';
+const fakeAgent = {
+  id: 'agent-1',
+  ctx: { mark: 'ctx' },
+  session: { append: (type, data) => { appended.push({ type, data }); } },
+};
+const fakeAgents = {
+  get: (id) => (id === 'sess-1' ? fakeAgent : undefined),
+  turnBoundaryOf: () => turnBoundary,
+};
+const remoteError = (code, message, details) => { const error = new Error(message); error.code = code; error.details = details; return error; };
+const fakePresets = {
+  list: () => presetRows,
+  composedPreset: () => composed, // string | undefined, like registry src/index.ts:360
+  presetForSession: () => recorded,
+  recompose: (ctx, id) => {
+    recomposeCalls.push({ ctx, id });
+    const row = presetRows.find((entry) => entry.id === id);
+    if (row === undefined) throw remoteError('agent-preset/not-found', `Unknown agent preset: ${id}`, { agentPreset: id, available: presetRows.map((entry) => entry.id) });
+    if (row.broken) throw remoteError('agent-preset/invalid', row.broken, { agentPreset: id, reason: row.broken });
+    composed = id;
+    return { id }; // Promise<AgentPreset> like registry src/index.ts:386
+  },
+};
+await fibers.find((f) => f.names.includes('agents')).cb({ agents: fakeAgents });
+await fibers.find((f) => f.names.includes('agentPresets')).cb({ agentPresets: fakePresets });
+res = await post({ headers: baseHeaders, body: envelope('mode.list', { sessionId: 'sess-1' }) });
+message = JSON.parse(res.payload);
+const roster = message.result?.value;
+check('mode.list → current preset, running flag, roster with names/descriptions/broken',
+  envelopeGuard(res.payload) && message.result?.ok === true
+  && roster?.sessionId === 'sess-1' && roster?.current === 'standard'
+  && roster?.recorded === 'standard' && roster?.running === false
+  && roster?.presets?.length === 3
+  && !('name' in roster.presets[0]) && !('description' in roster.presets[0]) // stays absent, so the client resolves the shipped copy
+  && roster?.presets?.[1]?.name === '创造模式' && roster?.presets?.[1]?.description === 'Bold ideas first'
+  && roster?.presets?.[2]?.broken === 'Tool "x" is not available',
+  process.env.DEBUG_LIST === '1' ? res.payload : '');
+res = await post({ headers: baseHeaders, body: envelope('mode.list', { sessionId: 'nope' }) });
+message = JSON.parse(res.payload);
+check('mode.list for a session without a live Agent → session-not-live',
+  envelopeGuard(res.payload) && message.result?.ok === false
+  && message.result?.error?.code === 'session-not-live');
+res = await post({ headers: baseHeaders, body: envelope('mode.list', {}) });
+message = JSON.parse(res.payload);
+check('mode.list without sessionId → bad-request',
+  envelopeGuard(res.payload) && message.result?.ok === false && message.result?.error?.code === 'bad-request');
+res = await post({ headers: baseHeaders, body: envelope('mode.switch', { sessionId: 'sess-1', agentPreset: 'ghost' }) });
+message = JSON.parse(res.payload);
+check('mode.switch to an unknown preset → preset-not-found with available ids, nothing recorded',
+  envelopeGuard(res.payload) && message.result?.ok === false
+  && message.result?.error?.code === 'preset-not-found'
+  && message.result?.error?.details?.available?.join(',') === 'standard,creative,broken-one'
+  && appended.length === 0 && composed === 'standard');
+res = await post({ headers: baseHeaders, body: envelope('mode.switch', { sessionId: 'sess-1', agentPreset: 'broken-one' }) });
+message = JSON.parse(res.payload);
+check('mode.switch to a broken preset → preset-broken with the registry reason',
+  envelopeGuard(res.payload) && message.result?.ok === false
+  && message.result?.error?.code === 'preset-broken'
+  && message.result?.error?.message === 'Tool "x" is not available'
+  && appended.length === 0 && composed === 'standard');
+turnBoundary = { openTurnStartSeq: 7 };
+const recomposeBefore = recomposeCalls.length; // ghost + broken-one already reached recompose (it threw inside)
+res = await post({ headers: baseHeaders, body: envelope('mode.switch', { sessionId: 'sess-1', agentPreset: 'creative' }) });
+message = JSON.parse(res.payload);
+check('mode.switch while a turn runs → turn-running, recompose never called',
+  envelopeGuard(res.payload) && message.result?.ok === false
+  && message.result?.error?.code === 'turn-running'
+  && recomposeCalls.length === recomposeBefore && appended.length === 0,
+  process.env.DEBUG_LIST === '1' ? res.payload : '');
+res = await post({ headers: baseHeaders, body: envelope('mode.list', { sessionId: 'sess-1' }) });
+check('mode.list reports running while a turn is open', JSON.parse(res.payload).result?.value?.running === true);
+turnBoundary = { openTurnStartSeq: null };
+res = await post({ headers: baseHeaders, body: envelope('mode.switch', { sessionId: 'sess-1', agentPreset: 'standard' }) });
+message = JSON.parse(res.payload);
+check('mode.switch to the current preset → ok changed:false, no recompose, no event',
+  envelopeGuard(res.payload) && message.result?.ok === true
+  && message.result?.value?.changed === false && message.result?.value?.to === 'standard'
+  && recomposeCalls.length === recomposeBefore && appended.length === 0,
+  process.env.DEBUG_LIST === '1' ? res.payload : '');
+res = await post({ headers: baseHeaders, body: envelope('mode.switch', { sessionId: 'sess-1', agentPreset: 'creative' }) });
+message = JSON.parse(res.payload);
+check('mode.switch standard → creative → recompose on the Agent ctx + agent-preset/selected appended',
+  envelopeGuard(res.payload) && message.result?.ok === true
+  && message.result?.value?.changed === true && message.result?.value?.from === 'standard'
+  && message.result?.value?.to === 'creative'
+  && recomposeCalls.length === recomposeBefore + 1
+  && recomposeCalls[recomposeBefore].ctx === fakeAgent.ctx && recomposeCalls[recomposeBefore].id === 'creative'
+  && appended.length === 1 && appended[0].type === 'agent-preset/selected'
+  && appended[0].data?.agentPreset === 'creative',
+  process.env.DEBUG_LIST === '1' ? res.payload : '');
+res = await post({ headers: baseHeaders, body: envelope('mode.list', { sessionId: 'sess-1' }) });
+message = JSON.parse(res.payload);
+check('mode.list now reports creative as current', message.result?.value?.current === 'creative');
+// Back to standard so later sections see the initial composition.
+res = await post({ headers: baseHeaders, body: envelope('mode.switch', { sessionId: 'sess-1', agentPreset: 'standard' }) });
+check('mode.switch back to standard ok', JSON.parse(res.payload).result?.ok === true && composed === 'standard');
 
 // --- dev.ping / dev.reconcile: hot-reload support surface ---
 res = await post({ headers: baseHeaders, body: envelope('dev.ping', {}) });

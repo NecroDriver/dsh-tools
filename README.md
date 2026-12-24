@@ -1,10 +1,12 @@
 # dsh-tools
 
-Desktop utilities for [DeepSeek Harness](https://dsh.ai) — nine tools:
+Desktop utilities for [DeepSeek Harness](https://dsh.ai) — ten tools:
 **Reload plugins & Restart DSH**, **生成 / Generate**, **优化 / Optimize**,
 **↑/↓ input history**, **资源控制 / Source Control**, **常用语 / Quick phrases**,
 **今日 Token 用量 / Today's token usage**, **意向回复 / Auto suggested reply**
-(grey ghost text after each AI turn, Tab accepts), and a **Tools settings** panel.
+(grey ghost text after each AI turn, Tab accepts), **切换模式 / Mode switch**
+(change an existing session's agent preset between turns), and a **Tools
+settings** panel.
 
 ## Install / Update
 
@@ -25,8 +27,10 @@ plugin_manager install_bundle  target=github:NecroDriver/dsh-tools#main
 
 With HMR enabled the new version goes live without restarting the app: a saved
 `client.js` is remounted in every open window within ~0.5 s (or use 更多 →
-重载插件 to force it). Every release is tagged
-(`v0.12.2`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
+重载插件 to force it). The plugin's `<style>` sheets are refreshed on every
+remount (v0.13.4), so CSS edits apply live too — earlier versions kept the
+first-injected stylesheet until the page was reloaded. Every release is tagged
+(`v0.13.5`, …) — see [Releases](https://github.com/NecroDriver/dsh-tools/releases).
 
 ## What it adds
 
@@ -177,7 +181,10 @@ it.
 A compact **今日 / today** chip at the bottom-left of the sidebar, above the
 account row. It shows the day's total token usage at a glance (input + output
 + cache read + cache write, formatted `1.23M`-style) and opens a popover with
-the details:
+the details. The chip borrows its metrics from the other footer buttons in that
+strip (36 px tall, 13 px label, 20 px icon box, hover wash, a trailing status
+dot — green once the day has usage, amber after a failed fetch) so the row reads
+as one family:
 
 - today's total, plus one row per bucket — 输入 / 输出 / 缓存读 / 缓存写 —
   each with a proportional bar and its own compact value;
@@ -194,13 +201,14 @@ projects them; day attribution follows each event's own timestamp, so usage
 splits correctly across midnight). The widget refreshes on click, when the tab
 becomes visible, and every five minutes; reads are cached for 30 s and fold
 incrementally per session, so an idle sidebar costs nothing. When the sidebar
-is collapsed to the icon rail the chip shrinks to a 32×32 icon button.
+is collapsed to the icon rail the chip shrinks to a 36×36 icon button.
 
 ### 8. Tools settings (Settings → Tools)
 
 A **工具设置** section in the app settings: one switch per feature (More menu,
 Generate, Optimize, Auto suggested reply, Input history, Source Control, Quick
-phrases, Today's token usage, **Open the right sidebar on new sessions**), a
+phrases, Today's token usage, Mode switch, **Open the right sidebar on new
+sessions**), a
 custom model override (provider + model picked from the live `models.list`
 catalog — used by Generate/Optimize/auto suggested reply/commit-message instead
 of the session default), the
@@ -312,6 +320,31 @@ started it (only with the Host).
   is imported from the harness copy by path (`DSH_INSTALL_DIR` or next to the DSH
   executable), with plain definitions as a last resort.
 
+### 11. Mode switch (session header)
+
+DSH locks a session's agent preset once a turn has started under it: the
+header's 标准模式 / 创造模式 … label becomes read-only and the composer's
+built-in picker refuses with `agent-preset/locked`, so a session that began in
+标准模式 could only be switched by starting a new one. The plugin adds a
+**切换模式** chip right after that label, exactly where the built-in picker is
+locked (a started, non-blank session); it opens a menu listing every registered
+preset with its description, marks the current one, greys out presets that
+cannot be composed (with the reason on hover), and switches the session's live
+Agent to the chosen preset. The new composition applies from the **next turn**
+(system prompt, tools, model, skills), the header label follows, and the change
+is recorded in the session log (`agent-preset/selected`) so reloads honour it.
+A green pill confirms 切换成功; while a turn is running the menu says so and the
+Host refuses with `turn-running`, so a switch can never cut into a running turn.
+The shipped presets (标准 / 聊天 / PTC / 极简 / 创造模式) publish no name of their
+own, so the chip reads their copy from the same dictionary the header label uses —
+menu, pill and title always agree with the header; a preset you wrote yourself
+shows its own name and description.
+
+The chip hides where there is nothing to switch: a blank session, a session
+whose picker is still unlocked (use the built-in one), a session that is not
+open in this window, or when it is the only preset. Failures keep the menu open
+with the Host's message and a 重试 button.
+
 ## How it works
 
 - The Client half waits for the preload-owned caption menubar
@@ -384,6 +417,22 @@ started it (only with the Host).
   path, whether the session was watched, live composers), `autoSuggest-show`
   (how long ago the Host drafted it — small right after a turn, large when
   replayed on a later visit).
+- Mode switch (v0.13.0): the chip registers into
+  `conversation.session.header.actions` at order `-9` (the built-in label sits at
+  `-10`) and renders only when the global session store projects the session as
+  `agentPresetSelectable: false` and not blank — the same fact the header label
+  uses, so the chip and the lock always agree. `mode.list` resolves the live
+  Agent through the harness `agents` service, reads the composed preset
+  (`agentPresets.composedPreset`), the recorded one (`presetForSession`) and the
+  registry's preset rows (id, name, description, `broken`), and reports whether
+  a turn is open (`turnBoundaryOf`). `mode.switch` serializes per session,
+  refuses while a turn runs (`turn-running`), then calls the registry's
+  `recompose(ctx, id)` — the same mount + tools/change path the built-in picker
+  uses, which carries no lock — and appends the same `agent-preset/selected`
+  event the built-in path records; `agent-preset/not-found` / `invalid` surface
+  as `preset-not-found` / `preset-broken`. The menu and the pill portal to
+  `<body>` and are placed from the chip's rect (re-measured on resize/scroll),
+  Escape or an outside press closes.
 - One listener per window (v0.9.1): the app's HMR can re-apply a bundle's
   client module without running the previous cleanup (a profile-graph sync
   after a reinstall, a double refresh). Two live ↑/↓ history listeners then
@@ -436,8 +485,10 @@ started it (only with the Host).
 
 - `node scripts/smoke.mjs` — Host route handler offline: envelope validation,
   loopback/same-origin rejection, dry-run restart plan, suggest/optimize
-  happy paths + failure codes, settings persistence, models.list, dev.ping /
-  dev.reconcile (hot-reload scheduling).
+  happy paths + failure codes, settings persistence, models.list, mode.list /
+  mode.switch (fake agents + agentPresets services: roster, turn-running,
+  not-found, broken, same-preset no-op, serialized switches, record failure),
+  dev.ping / dev.reconcile (hot-reload scheduling).
 - `node scripts/test-sc.mjs` — Source Control against real temporary git
   repositories: scan/skip rules, status parsing (M/A/D/R + orig), tracked and
   synthetic diffs, partial-commit isolation, log, AI commit-message prompt
@@ -452,7 +503,10 @@ started it (only with the Host).
   diff view, checkboxes, partial commit flow, push, quick phrases, the usage
   chip (wide + rail), its popover (buckets/chart/meta) and Escape handling,
   the auto-suggest tracker (turn end while switched away, remount at the turn
-  end, mount/unmount/turn-end/show beacons), disposal.
+  end, mount/unmount/turn-end/show beacons), the mode-switch chip (cold-boot
+  slot declaration, hidden variants, roster-driven title, menu placement and
+  rows, broken preset, switch + pill, turn-running error + retry, Escape,
+  list-error retry, session-not-live), disposal.
 - `node scripts/test-two-stage.cjs` — the hidden two-stage restart helper
   against dummy processes (needs the Electron node binary wiring it uses).
 - `node scripts/test-auto-suggest.mjs` — auto suggested reply: last-assistant
@@ -480,6 +534,9 @@ started it (only with the Host).
 - Generate/Optimize need the Host-side `llm` service (present in the desktop
   Web Host); without it the buttons report `llm-unavailable`.
 - Generate only sees the last assistant reply, not the whole conversation.
+- Mode switch needs the session to be live in this window (the Host-side
+  `agents` and `agentPresets` services) and an idle turn; the new preset applies
+  from the next turn, so it never changes a reply that is already being streamed.
 - Token usage counts what the local session logs record — usage from other
   machines or deleted sessions is not included; the 近 7 天 series keeps the
   last 14 days only.

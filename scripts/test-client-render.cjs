@@ -104,6 +104,10 @@ sandbox.window = {
   innerHeight: 800,
   addEventListener: (type, fn) => { (windowListeners[type] ??= []).push(fn); },
   removeEventListener: () => {},
+  // Same semantics as the sandbox root timer: fires on the next microtask
+  // (the v0.13.0 mode-switch notice pill dismisses through window.setTimeout).
+  setTimeout: (fn) => { queueMicrotask(fn); return 0; },
+  clearTimeout() {},
 };
 
 // ------------------------------------------------------------- mini React
@@ -217,6 +221,14 @@ let procPollCount = 0;
 const stTerminals = [];   // v0.10.0 shared terminals the stubs serve
 let stIncrementalReads = 0;
 const stReadLines = ['PS D:\\proj> ', '[AI 1a2b3c4d] pnpm dev', 'ready on http://localhost:3000 (updated)', 'compiled in 120ms']; // v0.12.0 search corpus
+// v0.13.0 mode switch: mutable roster the stubs serve (the Host side of
+// mode.list / mode.switch is covered by scripts/smoke.mjs).
+let modeRoster = { current: 'standard', running: false, presets: [
+  { id: 'standard', name: '标准模式', description: '默认的均衡模式' },
+  { id: 'creative', name: '创造模式', description: '更大胆的方案探索' },
+] };
+let modeSwitchFail = null; // set to an error object to fail the next mode.switch
+const modeSwitchCalls = [];
 const stubs = {
   'settings.get': () => ({ ok: true, value: { settings: {
     features: { moreMenu: true, generate: true, optimize: true, history: true, sc: true, phrases: true },
@@ -345,6 +357,15 @@ const stubs = {
   // v0.9.0 auto suggested reply: the Host drafts from the logged assistant
   // message; the client only passes sessionId/lang (+ DOM fallback text).
   'suggest.auto': (payload) => ({ ok: true, value: { draft: '好的，我先看一下这个分支规则。', lang: payload?.lang ?? 'zh', seq: 5 } }),
+  'mode.list': () => ({ ok: true, value: modeRoster }),
+  'mode.switch': (payload) => {
+    modeSwitchCalls.push(payload);
+    if (modeSwitchFail !== null) { const err = modeSwitchFail; modeSwitchFail = null; return { ok: false, error: err }; }
+    const from = modeRoster.current;
+    const changed = from !== payload?.agentPreset;
+    modeRoster = { ...modeRoster, current: payload?.agentPreset };
+    return { ok: true, value: { changed, from, to: payload?.agentPreset } };
+  },
 };
 const call = async (method, payload) => {
   calls.push({ method, payload });
@@ -428,11 +449,16 @@ check('cold boot: composer slots not yet declared', !isDeclared('conversation.in
 check('cold boot: ghost not registered before the declaration', registrations.find((r) => r.id === 'dsh-tools-auto-suggest') === undefined);
 check('cold boot: ghost setup is waiting for the declaration', pendingSetups.some((p) => p.name === 'conversation.input.overlay' && /autoSuggest-inject/.test(String(p.setup))));
 check('cold boot: phrase bar setup is waiting too', pendingSetups.some((p) => p.name === 'conversation.input.overlay' && /dsh-tools-phrases/.test(String(p.setup))));
+check('cold boot: mode chip not registered before the header slot is declared', registrations.find((r) => r.id === 'dsh-tools-mode-switch') === undefined);
+check('cold boot: mode chip setup is waiting for the header declaration', pendingSetups.some((p) => p.name === 'conversation.session.header.actions' && /dsh-tools-mode-switch/.test(String(p.setup))));
 check('cold boot: no Tab listener before the declaration', !(documentListeners.keydown ?? []).some((fn) => /autoSuggest|Tab/.test(String(fn))));
-declareSlots('conversation.input.overlay', 'conversation.input.right');
+declareSlots('conversation.input.overlay', 'conversation.input.right', 'conversation.session.header.actions');
 check('declaration: ghost registered', registrations.find((r) => r.id === 'dsh-tools-auto-suggest') !== undefined);
 check('declaration: phrase bar registered', registrations.find((r) => r.id === 'dsh-tools-phrases') !== undefined);
 check('declaration: composer buttons registered', registrations.some((r) => r.slot === 'conversation.input.right'));
+const modeReg = registrations.find((r) => r.id === 'dsh-tools-mode-switch');
+check('declaration: mode chip registered right after the built-in header label',
+  modeReg?.slot === 'conversation.session.header.actions' && modeReg.order === -9 && modeReg.label() === '切换模式');
 check('declaration: pending setups drained', pendingSetups.length === 0);
 
 // 0) guide type registration via the sidebarRightTabs capture
@@ -897,12 +923,17 @@ const runEffects = async () => {
   const valueSpan = findAll(chipTree, byClass('dsh-tools-usageChipValue'))[0];
   check('wide chip shows 今日 + compact total', labelSpan?.children?.[0] === '今日'
     && valueSpan?.children?.[0] === '1.23M');
+  const dotSpan = findAll(chipTree, byClass('dsh-tools-usageChipDot'))[0];
+  check('wide chip shows a live status dot (usage today)',
+    String(dotSpan?.props?.className) === 'dsh-tools-usageChipDot is-live'
+    && String(chipBtn?.props?.className) === 'dsh-tools-usageChip');
   const usageCalls0 = calls.filter((c) => c.method === 'usage.today').length;
   check('mount fetched usage once', usageCalls0 === 1, `calls=${usageCalls0}`);
   const railTree = materialize(react, react.createElement(usageReg.render, { wide: false }), 'ur', []);
   const railBtn = findAll(railTree, byClass('dsh-tools-usageChip'))[0];
   check('rail variant is icon-only', String(railBtn?.props?.className).includes('is-rail')
     && findAll(railTree, byClass('dsh-tools-usageChipValue')).length === 0);
+  check('rail variant has no status dot', findAll(railTree, byClass('dsh-tools-usageChipDot')).length === 0);
   // The button uses an object ref; point it at a live stand-in node so the
   // imperative popover anchor resolves during the click.
   const chipNode = fakeElement('button');
@@ -943,12 +974,233 @@ const runEffects = async () => {
   chipTree = usageTree();
   check('aria-expanded reflects open state',
     findAll(chipTree, byClass('dsh-tools-usageChip'))[0]?.props['aria-expanded'] === 'true');
+  check('open chip carries the is-open class',
+    String(findAll(chipTree, byClass('dsh-tools-usageChip'))[0]?.props.className) === 'dsh-tools-usageChip is-open');
   (windowListeners.keydown ?? []).forEach((fn) => fn({ key: 'Escape', stopPropagation() {} }));
   check('Escape closes the popover',
     sandbox.document.body.children.find((c) => c.className === 'dsh-tools-usagePop') === undefined);
   chipTree = usageTree();
+  check('closed chip drops the is-open class',
+    String(findAll(chipTree, byClass('dsh-tools-usageChip'))[0]?.props.className) === 'dsh-tools-usageChip');
+  chipTree = usageTree();
   check('aria-expanded resets after close',
     findAll(chipTree, byClass('dsh-tools-usageChip'))[0]?.props['aria-expanded'] === 'false');
+
+  // 7d) Mode switch chip (v0.13.0): lives in the session header actions, only
+  //     where the built-in picker is locked (started, non-blank Session). The
+  //     menu renders in place here (react-dom is not loadable in this harness,
+  //     so createPortal is null) and the notice pill dismisses through
+  //     window.setTimeout, which the sandbox fires on the next microtask — so
+  //     effects run synchronously (runEffectsSync) and the tree is read before
+  //     the microtask gets a chance.
+  const runEffectsSync = () => {
+    for (const inst of react.instances.values()) {
+      for (const slot of inst.slots.values()) if (slot.kind === 'effect' && slot.value?.fn) { try { slot.value.fn(); } catch { /* surfaces on render */ } }
+    }
+  };
+  const modeProps = (values, running = false, sessionId = 's1') => ({
+    sessionId,
+    useSessions: (sel) => sel({ byId: { [sessionId]: { projectionValues: values } } }),
+    useSession: (sel) => sel({ running }),
+  });
+  const locked = { agentPreset: 'standard', agentPresetSelectable: false, sessionListMetadata: { blank: false } };
+  const modeTree = (props, key = 'm') => materialize(react, react.createElement(modeReg.render, props), key, []);
+  let mTree = modeTree(modeProps(locked));
+  check('mode chip renders before the roster loads (projected id resolved to its shipped name)',
+    mTree !== null && findAll(mTree, byClass('dsh-tools-modeChip'))[0]?.props.title === '切换模式 · 当前：标准模式');
+  const listCalls0 = calls.filter((c) => c.method === 'mode.list').length;
+  await runEffectsPanel();
+  check('mount listed the modes for the Session', calls.filter((c) => c.method === 'mode.list').length === listCalls0 + 1
+    && calls.filter((c) => c.method === 'mode.list').pop()?.payload?.sessionId === 's1');
+  mTree = modeTree(modeProps(locked));
+  const modeChip = () => findAll(mTree, byClass('dsh-tools-modeChip'))[0];
+  check('mode chip shows the roster name and listbox hooks',
+    modeChip()?.props['aria-haspopup'] === 'listbox' && modeChip()?.props['aria-expanded'] === 'false'
+    && modeChip()?.children[1]?.children?.[0] === '切换模式' && modeChip()?.props.title === '切换模式 · 当前：标准模式'
+    && findAll(mTree, byClass('dsh-tools-modeMenu')).length === 0);
+  // Hidden variants: picker still unlocked, blank Session, no other mode,
+  // and a Session that is not live.
+  check('unlocked picker (agentPresetSelectable) → no chip',
+    modeTree(modeProps({ ...locked, agentPresetSelectable: true }), 'm-unlocked') === null);
+  check('blank Session → no chip',
+    modeTree(modeProps({ ...locked, sessionListMetadata: { blank: true } }), 'm-blank') === null);
+  const rosterBefore = modeRoster;
+  modeRoster = { ...rosterBefore, presets: rosterBefore.presets.slice(0, 1) };
+  let mSolo = modeTree(modeProps(locked, false, 's-solo'), 'm-solo');
+  await runEffectsPanel();
+  mSolo = modeTree(modeProps(locked, false, 's-solo'), 'm-solo');
+  check('single mode → chip hidden', mSolo === null);
+  modeRoster = { ...rosterBefore, current: 'creative' };
+  const mCur = modeTree(modeProps(locked, false, 's-cur'), 'm-cur');
+  await runEffectsPanel();
+  const mCurLoaded = modeTree(modeProps(locked, false, 's-cur'), 'm-cur');
+  check('current mode comes from the roster (creative)',
+    mCur !== null && findAll(mCurLoaded, byClass('dsh-tools-modeChip'))[0]?.props.title === '切换模式 · 当前：创造模式');
+  modeRoster = rosterBefore;
+  const modeMenu = () => findAll(mTree, byClass('dsh-tools-modeMenu'))[0];
+  const modeOptions = () => findAll(mTree, byClass('dsh-tools-modeOption'));
+  const noticePill = () => findAll(mTree, byClass('dsh-tools-modeNotice'))[0];
+  // Render → run the freshly stored effects (anchor measurement, notice
+  // timer) → render again, all before any microtask (the sandbox timer) runs.
+  const refreshSync = () => {
+    mTree = modeTree(modeProps(locked));
+    runEffectsSync();
+    mTree = modeTree(modeProps(locked));
+  };
+  // Open the menu: the chip's object ref must point at a live node so the
+  // anchored rect can be measured.
+  modeChip().props.ref.current = fakeElement('button');
+  const listCalls1 = calls.filter((c) => c.method === 'mode.list').length;
+  modeChip().props.onClick();
+  check('opening refreshes the roster', calls.filter((c) => c.method === 'mode.list').length > listCalls1);
+  await settle(); await settle();
+  refreshSync();
+  check('click opens the menu under the chip with aria-expanded',
+    modeChip()?.props['aria-expanded'] === 'true' && modeMenu()?.props.role === 'listbox'
+    && modeMenu()?.props.style?.left === '8px' && modeMenu()?.props.style?.top === '312px');
+  check('menu lists every mode, current one marked and disabled',
+    modeOptions().length === 2
+    && String(modeOptions()[0]?.props.className).includes('is-current') && modeOptions()[0]?.props.disabled === true
+    && modeOptions()[0]?.props['aria-selected'] === 'true'
+    // The current row's only mark is the trailing check (native picker style).
+    && modeOptions()[0]?.children?.at(-1)?.props?.className === 'dsh-tools-modeOptionCheck'
+    && modeOptions()[1]?.children?.at(-1)?.props?.className === 'dsh-tools-modeOptionCheck'
+    && findAll(mTree, (n) => n.children[0] === '当前').length === 0
+    && modeOptions()[1]?.props.disabled === false);
+  check('menu shows names, descriptions and the next-turn hint',
+    findAll(mTree, byClass('dsh-tools-modeOptionName')).map((n) => n.children[0]).join(',') === '标准模式,创造模式'
+    && findAll(mTree, byClass('dsh-tools-modeOptionDesc')).map((n) => n.children[0]).join('|') === '默认的均衡模式|更大胆的方案探索'
+    && findAll(mTree, byClass('dsh-tools-modeNote'))[0]?.children[0] === '切换后从下一轮对话开始生效');
+  // Broken presets are listed but not pickable.
+  modeRoster = { ...rosterBefore, presets: [...rosterBefore.presets, { id: 'broken-one', name: '坏模式', broken: 'Tool "x" is not available' }] };
+  await runEffectsPanel();
+  refreshSync();
+  const brokenOpt = modeOptions().find((n) => String(n.props.className).includes('is-broken'));
+  check('broken mode is listed as unavailable and disabled',
+    brokenOpt?.props.disabled === true && brokenOpt?.props.title === 'Tool "x" is not available'
+    && findAll(brokenOpt, byClass('dsh-tools-modeTag')).some((n) => n.children[0] === '不可用'));
+  const switchCalls0 = modeSwitchCalls.length;
+  modeOptions().find((n) => !n.props.disabled && n !== modeOptions()[0]).props.onClick(); // creative
+  await settle(); await settle();
+  check('picking a mode calls mode.switch with the Session and the preset',
+    modeSwitchCalls.length === switchCalls0 + 1 && modeSwitchCalls[switchCalls0]?.sessionId === 's1'
+    && modeSwitchCalls[switchCalls0]?.agentPreset === 'creative');
+  refreshSync();
+  check('switch closes the menu and shows the ok pill',
+    modeMenu() === undefined && modeChip()?.props['aria-expanded'] === 'false'
+    && String(noticePill()?.props.className).includes('is-ok') && noticePill()?.children[0] === '已切换到「创造模式」，下一轮生效');
+  check('chip now shows the new current mode', modeChip()?.props.title === '切换模式 · 当前：创造模式');
+  // Dismiss pill through the sandbox timer (microtask), then re-render.
+  await settle();
+  mTree = modeTree(modeProps(locked));
+  check('notice pill disappears on its own', noticePill() === undefined);
+  // Switch back: the other mode is now the enabled option.
+  modeChip().props.ref.current = fakeElement('button');
+  modeChip().props.onClick();
+  await settle(); await settle();
+  refreshSync();
+  const sameCalls0 = modeSwitchCalls.length;
+  check('menu marks the new current mode', modeOptions()[1]?.props.disabled === true
+    && String(modeOptions()[1]?.props.className).includes('is-current')
+    && modeOptions()[0]?.props.disabled === false);
+  modeOptions()[0].props.onClick(); // standard is the other one now
+  await settle(); await settle();
+  refreshSync();
+  check('switch back works and the pill names the mode',
+    modeSwitchCalls.length === sameCalls0 + 1 && modeSwitchCalls[sameCalls0]?.agentPreset === 'standard'
+    && noticePill()?.children[0] === '已切换到「标准模式」，下一轮生效');
+  // A running turn: the roster flags it (warn note) and the Host rejects the
+  // switch with turn-running (error note + retry).
+  modeRoster = { ...rosterBefore, running: true };
+  await settle();                                   // let the previous pill's timer fire
+  modeChip().props.ref.current = fakeElement('button');
+  modeChip().props.onClick();
+  await settle(); await settle();
+  refreshSync();
+  check('running turn → warn note in the menu',
+    String(findAll(mTree, byClass('dsh-tools-modeNote'))[0]?.props.className).includes('is-warn')
+    && findAll(mTree, byClass('dsh-tools-modeNote'))[0]?.children[0] === '当前回合运行中，结束后才能切换');
+  modeSwitchFail = { code: 'turn-running', message: '当前回合运行中，结束后才能切换' };
+  const switchCalls1 = modeSwitchCalls.length;
+  modeOptions().find((n) => !n.props.disabled).props.onClick();
+  await settle(); await settle();
+  refreshSync();
+  check('turn-running keeps the menu open with the Host message and a retry button',
+    modeSwitchCalls.length === switchCalls1 + 1 && modeMenu() !== undefined
+    && String(findAll(mTree, byClass('dsh-tools-modeNote')).find((n) => String(n.props.className).includes('is-error'))?.children[0]?.children?.[0]) === '当前回合运行中，结束后才能切换'
+    && findAll(mTree, byClass('dsh-tools-modeRetry')).length === 1);
+  (windowListeners.keydown ?? []).forEach((fn) => fn({ key: 'Escape', stopPropagation() {} }));
+  mTree = modeTree(modeProps(locked));
+  check('Escape closes the menu', modeMenu() === undefined && modeChip()?.props['aria-expanded'] === 'false');
+  modeRoster = rosterBefore;
+  // Shipped presets publish no `name`: standard/chat/ptc/minimal/cordis resolve
+  // through the built-in copy (the agent-preset plugin's fold), while a
+  // user-authored preset keeps its own name/description.
+  const shippedRoster = {
+    current: 'cordis', running: false,
+    presets: [{ id: 'standard' }, { id: 'chat' }, { id: 'ptc' }, { id: 'minimal' }, { id: 'cordis' },
+      { id: 'computer-use', name: '电脑操控', description: 'Windows 桌面操控子智能体' }],
+  };
+  const shippedCopy = [
+    '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+    '接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。',
+    '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
+    'Agent 使用终端和图片读取工具，并支持上下文压缩，适合测试和对比其基础表现。',
+    '用对话定制 DSH：让 Agent 编写插件，添加新功能或界面；也能组合工具和提示词，创建自己的模式。',
+    'Windows 桌面操控子智能体',
+  ];
+  modeRoster = shippedRoster;
+  const shipProps = modeProps({ ...locked, agentPreset: 'cordis' }, false, 's-ship');
+  let mShip = modeTree(shipProps, 's-ship');
+  await runEffectsPanel();
+  mShip = modeTree(shipProps, 's-ship');
+  const shipChip = () => findAll(mShip, byClass('dsh-tools-modeChip'))[0];
+  const shipOpts = () => findAll(mShip, byClass('dsh-tools-modeOption'));
+  check('shipped preset ids resolve to their localized names in the chip title',
+    shipChip()?.props.title === '切换模式 · 当前：创造模式');
+  shipChip().props.ref.current = fakeElement('button');
+  shipChip().props.onClick();
+  await settle(); await settle();
+  mShip = modeTree(shipProps, 's-ship');
+  runEffectsSync();
+  mShip = modeTree(shipProps, 's-ship');
+  check('menu shows shipped names and descriptions; a custom preset keeps its own copy',
+    findAll(mShip, byClass('dsh-tools-modeOptionName')).map((n) => n.children[0]).join(',') === '标准模式,聊天模式,PTC 模式,极简模式,创造模式,电脑操控'
+    && findAll(mShip, byClass('dsh-tools-modeOptionDesc')).map((n) => n.children[0]).join('|') === shippedCopy.join('|')
+    && shipOpts().length === 6 && shipOpts()[4]?.props.disabled === true && shipOpts()[4]?.props.title === shippedCopy[4]
+    && shipOpts()[5]?.props.title === shippedCopy[5]);
+  const shipCalls0 = modeSwitchCalls.length;
+  shipOpts()[0].props.onClick(); // standard
+  await settle(); await settle();
+  mShip = modeTree(shipProps, 's-ship');
+  runEffectsSync();
+  mShip = modeTree(shipProps, 's-ship');
+  check('picking a shipped preset names it in the pill and the chip title',
+    modeSwitchCalls.length === shipCalls0 + 1 && modeSwitchCalls[shipCalls0]?.agentPreset === 'standard'
+    && findAll(mShip, byClass('dsh-tools-modeNotice'))[0]?.children[0] === '已切换到「标准模式」，下一轮生效'
+    && shipChip()?.props.title === '切换模式 · 当前：标准模式');
+  modeRoster = rosterBefore;
+  // Roster failure (other than session-not-live): the menu keeps a retry.
+  const listStub = stubs['mode.list'];
+  stubs['mode.list'] = () => ({ ok: false, error: { code: 'agent-preset/not-found', message: 'Unknown agent preset' } });
+  let mErr = modeTree(modeProps(locked, false, 's-err'), 'm-err');
+  await runEffectsPanel();
+  mErr = modeTree(modeProps(locked, false, 's-err'), 'm-err');
+  check('roster failure keeps the chip (so the user can retry)',
+    findAll(mErr, byClass('dsh-tools-modeChip')).length === 1);
+  findAll(mErr, byClass('dsh-tools-modeChip'))[0].props.ref.current = fakeElement('button');
+  findAll(mErr, byClass('dsh-tools-modeChip'))[0].props.onClick();
+  await settle(); await settle();
+  mErr = modeTree(modeProps(locked, false, 's-err'), 'm-err');
+  runEffectsSync();
+  mErr = modeTree(modeProps(locked, false, 's-err'), 'm-err');
+  check('menu shows the list error with retry', findAll(mErr, byClass('dsh-tools-modeState'))[0]?.children[0]?.children?.[0] === '模式列表读取失败'
+    && findAll(mErr, byClass('dsh-tools-modeRetry')).length === 1);
+  stubs['mode.list'] = () => ({ ok: false, error: { code: 'session-not-live', message: 'Session is not live' } });
+  await runEffectsPanel();
+  mErr = modeTree(modeProps(locked, false, 's-err'), 'm-err');
+  check('session-not-live → chip hidden', mErr === null);
+  stubs['mode.list'] = listStub;
 
   // 8a3) Auto suggested reply (v0.9.0, reworked in v0.11.0): the composer
   // component only renders what the factory-scope tracker holds. The tracker
